@@ -1,0 +1,171 @@
+//! `/v1/tasks`
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use serde_json::Value;
+use taskdeck_core::api::{
+    MoveTask, NewTask, NewTaskEvent, Task, TaskEvent, TaskPatch, TaskQuery, TaskStatus,
+};
+
+use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created};
+use crate::db::{events, tasks};
+use crate::error::AppResult;
+use crate::openapi::{BadRequest, Conflict, Invalid, NotFound};
+
+/// Tasks matching the filters, in display order: by list, each top-level task
+/// followed by its subtasks.
+#[utoipa::path(get, operation_id = "listTasks", path = "/v1/tasks", tag = "tasks", params(TaskQuery),
+    responses((status = 200, body = [Task]), (status = 400, response = BadRequest)))]
+pub async fn all(
+    State(app): State<AppState>,
+    ApiQuery(query): ApiQuery<TaskQuery>,
+) -> AppResult<ApiJson<Vec<Task>>> {
+    app.db.read(|conn| tasks::list(conn, &query)).map(ApiJson)
+}
+
+/// One task.
+#[utoipa::path(get, operation_id = "getTask", path = "/v1/tasks/{id}", tag = "tasks",
+    params(("id" = String, Path, description = "The task's id")),
+    responses((status = 200, body = Task), (status = 404, response = NotFound)))]
+pub async fn get(State(app): State<AppState>, ApiPath(id): ApiPath<String>) -> AppResult<ApiJson<Task>> {
+    app.db.read(|conn| tasks::get(conn, &id)).map(ApiJson)
+}
+
+/// Creates a task. A top-level task goes first in its list; a subtask goes
+/// last under its parent.
+#[utoipa::path(post, operation_id = "createTask", path = "/v1/tasks", tag = "tasks", request_body = NewTask,
+    responses(
+        (status = 201, body = Task),
+        (status = 400, response = BadRequest),
+        (status = 404, response = NotFound),
+        (status = 409, response = Conflict),
+        (status = 422, response = Invalid),
+    ))]
+pub async fn create(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiJson(input): ApiJson<NewTask>,
+) -> AppResult<Created<Task>> {
+    app.db
+        .write(|w| tasks::create(w, &actor.name, input))
+        .map(Created)
+}
+
+/// Changes some of a task's fields. Absent fields are left alone, and `null`
+/// clears a nullable field.
+#[utoipa::path(patch, operation_id = "updateTask", path = "/v1/tasks/{id}", tag = "tasks", request_body = TaskPatch,
+    params(("id" = String, Path, description = "The task's id")),
+    responses(
+        (status = 200, body = Task),
+        (status = 400, response = BadRequest),
+        (status = 404, response = NotFound),
+        (status = 422, response = Invalid),
+    ))]
+pub async fn update(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(patch): ApiJson<TaskPatch>,
+) -> AppResult<ApiJson<Task>> {
+    app.db
+        .write(|w| tasks::update(w, &actor.name, &id, patch))
+        .map(ApiJson)
+}
+
+/// Deletes a task and its subtasks.
+#[utoipa::path(delete, operation_id = "deleteTask", path = "/v1/tasks/{id}", tag = "tasks",
+    params(("id" = String, Path, description = "The task's id")),
+    responses((status = 204, description = "Deleted"), (status = 404, response = NotFound)))]
+pub async fn delete(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+) -> AppResult<StatusCode> {
+    app.db.write(|w| tasks::delete(w, &actor.name, &id))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Marks a task done. Completing a done task changes nothing.
+#[utoipa::path(post, operation_id = "completeTask", path = "/v1/tasks/{id}/complete", tag = "tasks",
+    params(("id" = String, Path, description = "The task's id")),
+    responses((status = 200, body = Task), (status = 404, response = NotFound)))]
+pub async fn complete(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+) -> AppResult<ApiJson<Task>> {
+    app.db
+        .write(|w| tasks::set_status(w, &actor.name, &id, TaskStatus::Done))
+        .map(ApiJson)
+}
+
+/// Marks a done task open again.
+#[utoipa::path(post, operation_id = "reopenTask", path = "/v1/tasks/{id}/reopen", tag = "tasks",
+    params(("id" = String, Path, description = "The task's id")),
+    responses((status = 200, body = Task), (status = 404, response = NotFound)))]
+pub async fn reopen(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+) -> AppResult<ApiJson<Task>> {
+    app.db
+        .write(|w| tasks::set_status(w, &actor.name, &id, TaskStatus::Open))
+        .map(ApiJson)
+}
+
+/// Moves a task to another list, under another parent, or after another
+/// sibling. Subtasks follow their parent to a new list.
+#[utoipa::path(post, operation_id = "moveTask", path = "/v1/tasks/{id}/move", tag = "tasks", request_body = MoveTask,
+    params(("id" = String, Path, description = "The task's id")),
+    responses(
+        (status = 200, body = Task),
+        (status = 400, response = BadRequest),
+        (status = 404, response = NotFound),
+        (status = 422, response = Invalid),
+    ))]
+pub async fn move_task(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(input): ApiJson<MoveTask>,
+) -> AppResult<ApiJson<Task>> {
+    app.db
+        .write(|w| tasks::move_to(w, &actor.name, &id, &input))
+        .map(ApiJson)
+}
+
+/// A task's history, oldest first.
+#[utoipa::path(get, operation_id = "listTaskEvents", path = "/v1/tasks/{id}/events", tag = "tasks",
+    params(("id" = String, Path, description = "The task's id")),
+    responses((status = 200, body = [TaskEvent]), (status = 404, response = NotFound)))]
+pub async fn events(
+    State(app): State<AppState>,
+    ApiPath(id): ApiPath<String>,
+) -> AppResult<ApiJson<Vec<TaskEvent>>> {
+    app.db
+        .read(|conn| {
+            // Deleted tasks keep their history, but the API only serves live ones.
+            tasks::get(conn, &id)?;
+            events::for_task(conn, &id)
+        })
+        .map(ApiJson)
+}
+
+/// Records something a client did with a task, such as launching an agent on it.
+#[utoipa::path(post, operation_id = "recordTaskEvent", path = "/v1/tasks/{id}/events", tag = "tasks", request_body = NewTaskEvent,
+    params(("id" = String, Path, description = "The task's id")),
+    responses((status = 201, body = TaskEvent), (status = 400, response = BadRequest), (status = 404, response = NotFound)))]
+pub async fn record_event(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(input): ApiJson<NewTaskEvent>,
+) -> AppResult<Created<TaskEvent>> {
+    app.db
+        .write(|w| {
+            tasks::get(w.conn(), &id)?;
+            let data = input.data.unwrap_or(Value::Null);
+            events::record(w, &id, input.kind.into(), &actor.name, data)
+        })
+        .map(Created)
+}

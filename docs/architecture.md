@@ -1,0 +1,64 @@
+# Architecture
+
+Taskdeck is a single-user task system with three kinds of clients (native apps, a CLI, and coding agents using the CLI) and one small server. This document explains how the pieces fit and why they are built the way they are.
+
+## Layers
+
+```
+crates/taskdeck-core      Domain: types, validation, ordering. No I/O.
+        ▲
+crates/taskdeck-server    Adapters: SQLite storage (db/) and HTTP (http/).
+        │ generates
+api/openapi.yaml          The contract.
+        │ generates
+apple/TaskdeckKit         Swift client, sync engine, local store (milestone 3).
+```
+
+- **`taskdeck-core`** defines what a valid task *is*. Slugs, colours, dates and timestamps are newtypes that can only be built through validation, so the rest of the code never sees a malformed value. The wire types (`api.rs`) are built from them, so a request with a bad date fails while it is being deserialized, before any handler runs.
+- **`taskdeck-server/src/db`** holds the rules that need storage, such as "a subtask must be in its parent's list" and "a deleted project comes off its tasks". Each resource is a module of plain functions over a connection or a `Writer`, so several of them can run in one transaction.
+- **`taskdeck-server/src/http`** is thin. Each handler unpacks the request, makes one `db` call, and wraps the result. The handlers also carry the OpenAPI annotations.
+
+## Storage
+
+One SQLite file, one connection, one mutex.
+
+- **Why not a pool?** One person's traffic never contends, and each pooled connection carries its own page cache. A single connection keeps memory flat and makes transactions trivially serialisable.
+- **Pragmas:** WAL journal, `synchronous=NORMAL`, foreign keys on, a 1 MiB page cache and no mmap. This trades a little throughput (which isn't needed) for a small, predictable footprint.
+- **Migrations** are SQL files embedded in the binary and tracked with `PRAGMA user_version`. They run on start-up.
+- **Nothing is hard-deleted.** Deleting sets `deleted_at`, so sync clients learn about deletions.
+
+## Sync
+
+Every write transaction bumps a single counter (`change_counter`) once, and stamps every row it touches with the new value as `rev`. A client:
+
+1. calls `GET /v1/changes` once for everything, and stores the returned `cursor`;
+2. later calls `GET /v1/changes?since=<cursor>` and applies what comes back, removing rows whose `deleted_at` is set.
+
+The counter belongs to the server, not to anyone's clock, so a device with the wrong time can't make a change get missed. The feed is read under the same lock writers take, so the cursor and the rows always agree.
+
+Writes are optimistic on the client and last-write-wins on the server. For one person that is the right trade: conflicts are rare, and the result of one is obvious.
+
+## Ordering
+
+Siblings (tasks in a list, subtasks under a parent, lists themselves) sort by an integer `position`. The server assigns it, and clients only say "after this one". New positions are spaced 2¹⁶ apart, so an insert usually takes the midpoint of its neighbours and writes one row. When neighbours touch, the server re-spaces the group in the same transaction. See `taskdeck_core::ordering`.
+
+## Identity and history
+
+Every request carries a bearer token, and every token has a name (`mac`, `claude`, …) and a kind (`device` or `agent`). The server records the name:
+
+- as `created_by` on new tasks;
+- as `actor` on every entry in `task_events`, which logs created, updated (with the changed fields), moved, completed, reopened, deleted, and client-reported events such as `agent_launched`.
+
+## Memory budget
+
+The server is meant to run on a metered host where RAM is the main cost, so these choices are deliberate:
+
+| Choice | Why |
+| --- | --- |
+| A `current_thread` Tokio runtime | One OS thread. Each extra worker would cost a stack and allocator arenas. |
+| Synchronous SQLite calls in handlers | A query on one person's data takes microseconds, and a blocking pool would add threads. |
+| A 1 MiB SQLite page cache, no mmap | Caps the biggest consumer of memory. |
+| A static musl binary on `scratch` | No OS processes, no shell, a 2.6 MB image. |
+| Backups in-process (milestone 2) | A sidecar such as Litestream would roughly double resident memory. |
+
+Measured figures are in the [README](../README.md#memory).

@@ -1,6 +1,15 @@
+# macOS / Xcode
 .DS_Store
 .build/
 build/
 DerivedData/
 *.xcuserstate
 xcuserdata/
+
+# Rust
+/target/
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,125 @@
+//! The OpenAPI document, generated from the handlers and the `taskdeck_core::api` types.
+//!
+//! `taskdeck-server openapi` prints it, and `api/openapi.yaml` is that output
+//! checked in. A test fails when the two differ, so the published contract
+//! can't drift from the code.
+
+use taskdeck_core::api::Problem;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToResponse};
+
+use crate::http;
+
+/// 400: the body, path or query could not be parsed.
+#[derive(ToResponse)]
+#[response(
+    description = "The request could not be parsed",
+    content_type = "application/problem+json"
+)]
+pub struct BadRequest(#[allow(dead_code)] Problem);
+
+/// 404: no live resource has that id.
+#[derive(ToResponse)]
+#[response(description = "No such resource", content_type = "application/problem+json")]
+pub struct NotFound(#[allow(dead_code)] Problem);
+
+/// 409: the request clashes with existing data.
+#[derive(ToResponse)]
+#[response(
+    description = "Conflicts with existing data",
+    content_type = "application/problem+json"
+)]
+pub struct Conflict(#[allow(dead_code)] Problem);
+
+/// 422: the input broke a rule; `field` names the input.
+#[derive(ToResponse)]
+#[response(
+    description = "The input broke a rule; `field` names it",
+    content_type = "application/problem+json"
+)]
+pub struct Invalid(#[allow(dead_code)] Problem);
+
+/// 401: added to every authenticated operation by [`SecurityAddon`].
+#[derive(ToResponse)]
+#[response(
+    description = "A valid bearer token is required",
+    content_type = "application/problem+json"
+)]
+pub struct Unauthorized(#[allow(dead_code)] Problem);
+
+/// The Taskdeck API document.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Taskdeck API",
+        version = "1.0.0",
+        description = "A small, self-hosted task API for one person and their agents.\n\n\
+            Authenticate with `Authorization: Bearer <token>`. Errors are RFC 9457 problem \
+            details. Keep a local copy in sync with `GET /v1/changes`.",
+        license(name = "MIT", identifier = "MIT"),
+    ),
+    paths(
+        http::health,
+        http::lists::all, http::lists::get, http::lists::create, http::lists::update, http::lists::delete,
+        http::tasks::all, http::tasks::get, http::tasks::create, http::tasks::update, http::tasks::delete,
+        http::tasks::complete, http::tasks::reopen, http::tasks::move_task,
+        http::tasks::events, http::tasks::record_event,
+        http::projects::all, http::projects::get, http::projects::create,
+        http::projects::update, http::projects::delete,
+        http::categories::all, http::categories::get, http::categories::create,
+        http::categories::update, http::categories::delete,
+        http::changes::since,
+    ),
+    components(responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized)),
+    modifiers(&SecurityAddon),
+    security(("bearer" = [])),
+    tags(
+        (name = "tasks", description = "Tasks and subtasks"),
+        (name = "lists", description = "Task lists"),
+        (name = "projects", description = "Projects a task can belong to"),
+        (name = "categories", description = "Categories a task can belong to"),
+        (name = "sync", description = "Keeping a local copy up to date"),
+        (name = "meta", description = "Server status"),
+    ),
+)]
+pub struct ApiDoc;
+
+/// Registers the bearer scheme and adds a 401 response to every operation
+/// that requires it.
+struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some("A token from `taskdeck-server token create`"))
+                    .build(),
+            ),
+        );
+        for (path, item) in &mut openapi.paths.paths {
+            if !path.starts_with("/v1/") {
+                continue;
+            }
+            for operation in [&mut item.get, &mut item.post, &mut item.patch, &mut item.delete]
+                .into_iter()
+                .flatten()
+            {
+                operation.responses.responses.insert(
+                    "401".to_owned(),
+                    utoipa::openapi::Ref::from_response_name("Unauthorized").into(),
+                );
+            }
+        }
+    }
+}
+
+/// The document as YAML, exactly as checked in to `api/openapi.yaml`.
+pub fn yaml() -> String {
+    ApiDoc::openapi()
+        .to_yaml()
+        .expect("the OpenAPI document always serializes")
+}

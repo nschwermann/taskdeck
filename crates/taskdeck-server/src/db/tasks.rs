@@ -1,0 +1,532 @@
+//! Tasks and subtasks.
+//!
+//! Rules enforced here, beyond what the types already guarantee:
+//! * Subtasks nest one level deep, and a subtask lives in its parent's list.
+//! * A category or project must exist (and not be deleted) to be assigned.
+//! * Positions are assigned here, never by clients (see [`taskdeck_core::ordering`]).
+//! * Every change is recorded in the task's history with the acting token's name.
+
+use rusqlite::types::ToSql;
+use rusqlite::{Connection, Row, params};
+use serde_json::json;
+use taskdeck_core::api::{
+    EventKind, MoveTask, NewTask, StatusFilter, Task, TaskPatch, TaskQuery, TaskStatus,
+};
+use taskdeck_core::dates::check_due;
+use taskdeck_core::{DueDate, DueTime, Slug, Timestamp, ValidationError, ordering, patch, slug, text};
+
+use super::rows::{self, col};
+use super::{Writer, categories, events, lists, new_id, projects};
+use crate::error::{AppError, AppResult};
+
+/// The most free tags one task can carry.
+pub const MAX_TAGS: usize = 20;
+
+/// Every column, qualified with the `t` alias every query here uses.
+const COLUMNS: &str = "t.id, t.list_id, t.parent_id, t.title, t.notes, t.status, t.due_date, \
+    t.due_time, t.remind_at, t.priority, t.category_id, t.project_id, t.tags, t.position, \
+    t.completed_at, t.created_by, t.external_id, t.created_at, t.updated_at, t.deleted_at, t.rev";
+
+fn from_row(row: &Row<'_>) -> AppResult<Task> {
+    let status: String = col(row, "status")?;
+    Ok(Task {
+        id: col(row, "id")?,
+        list_id: col(row, "list_id")?,
+        parent_id: col(row, "parent_id")?,
+        title: col(row, "title")?,
+        notes: col(row, "notes")?,
+        status: match status.as_str() {
+            "open" => TaskStatus::Open,
+            "done" => TaskStatus::Done,
+            other => return Err(AppError::Corrupt(format!("unknown task status `{other}`"))),
+        },
+        due_date: rows::opt_due_date(row, "due_date")?,
+        due_time: rows::opt_due_time(row, "due_time")?,
+        remind_at: rows::opt_timestamp(row, "remind_at")?,
+        priority: col(row, "priority")?,
+        category_id: col(row, "category_id")?,
+        project_id: col(row, "project_id")?,
+        tags: rows::json(row, "tags")?,
+        position: col(row, "position")?,
+        completed_at: rows::opt_timestamp(row, "completed_at")?,
+        created_by: col(row, "created_by")?,
+        external_id: col(row, "external_id")?,
+        created_at: rows::timestamp(row, "created_at")?,
+        updated_at: rows::timestamp(row, "updated_at")?,
+        deleted_at: rows::opt_timestamp(row, "deleted_at")?,
+        rev: col(row, "rev")?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+
+/// The live task `id`.
+pub fn get(conn: &Connection, id: &str) -> AppResult<Task> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM tasks t WHERE t.id = ?1 AND t.deleted_at IS NULL"
+    ))?;
+    rows::first(stmt.query([id])?, from_row)?.ok_or(AppError::NotFound("task"))
+}
+
+/// Live tasks matching `query`, in display order: by list, then each
+/// top-level task followed by its subtasks.
+pub fn list(conn: &Connection, query: &TaskQuery) -> AppResult<Vec<Task>> {
+    let mut sql = format!(
+        "SELECT {COLUMNS} FROM tasks t
+         JOIN lists l ON l.id = t.list_id
+         LEFT JOIN tasks p ON p.id = t.parent_id
+         WHERE t.deleted_at IS NULL"
+    );
+    let due_by = query.due_by.as_ref().map(DueDate::as_str);
+    let filters: [(&str, Option<&dyn ToSql>); 6] = [
+        ("t.list_id = ?", query.list_id.as_ref().map(|v| v as &dyn ToSql)),
+        (
+            "t.project_id = ?",
+            query.project_id.as_ref().map(|v| v as &dyn ToSql),
+        ),
+        (
+            "t.category_id = ?",
+            query.category_id.as_ref().map(|v| v as &dyn ToSql),
+        ),
+        ("t.due_date <= ?", due_by.as_ref().map(|v| v as &dyn ToSql)),
+        (
+            "t.external_id = ?",
+            query.external_id.as_ref().map(|v| v as &dyn ToSql),
+        ),
+        (
+            "EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_each.value = ?)",
+            query.tag.as_ref().map(|v| v as &dyn ToSql),
+        ),
+    ];
+    let mut args: Vec<&dyn ToSql> = Vec::new();
+    for (clause, value) in filters {
+        if let Some(value) = value {
+            sql.push_str(" AND ");
+            sql.push_str(clause);
+            args.push(value);
+        }
+    }
+    match query.status.unwrap_or_default() {
+        StatusFilter::Open => sql.push_str(" AND t.status = 'open'"),
+        StatusFilter::Done => sql.push_str(" AND t.status = 'done'"),
+        StatusFilter::All => {}
+    }
+    sql.push_str(
+        " ORDER BY l.position, l.id,
+                   COALESCE(p.position, t.position), COALESCE(p.id, t.id),
+                   t.parent_id IS NOT NULL, t.position, t.id",
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    rows::collect(stmt.query(args.as_slice())?, from_row)
+}
+
+/// Every task written after `rev`, deleted ones included.
+pub fn changed_since(conn: &Connection, rev: i64) -> AppResult<Vec<Task>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM tasks t WHERE t.rev > ?1 ORDER BY t.rev"
+    ))?;
+    rows::collect(stmt.query([rev])?, from_row)
+}
+
+fn has_subtasks(conn: &Connection, id: &str) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE parent_id = ?1 AND deleted_at IS NULL)",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The ids of a sibling group in order, leaving out `exclude`.
+fn sibling_ids(
+    conn: &Connection,
+    list_id: &str,
+    parent_id: Option<&str>,
+    exclude: Option<&str>,
+) -> AppResult<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, position FROM tasks
+         WHERE list_id = ?1 AND parent_id IS ?2 AND deleted_at IS NULL AND id IS NOT ?3
+         ORDER BY position, id",
+    )?;
+    let rows = stmt.query_map(params![list_id, parent_id, exclude], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+
+/// Loads `parent_id` and checks a task may be nested under it in `list_id`.
+fn check_parent(conn: &Connection, parent_id: &str, list_id: Option<&str>) -> AppResult<Task> {
+    let parent = get(conn, parent_id).map_err(|e| match e {
+        AppError::NotFound(_) => ValidationError::new("parent_id", "no such task").into(),
+        other => other,
+    })?;
+    if parent.parent_id.is_some() {
+        return Err(ValidationError::new("parent_id", "subtasks can't have subtasks").into());
+    }
+    if list_id.is_some_and(|list_id| list_id != parent.list_id) {
+        return Err(ValidationError::new("list_id", "a subtask must be in its parent's list").into());
+    }
+    Ok(parent)
+}
+
+fn check_labels(conn: &Connection, category_id: Option<&str>, project_id: Option<&str>) -> AppResult<()> {
+    let missing = |field: &'static str| {
+        move |e: AppError| match e {
+            AppError::NotFound(_) => AppError::from(ValidationError::new(field, "no such label")),
+            other => other,
+        }
+    };
+    if let Some(id) = category_id {
+        categories::get(conn, id).map_err(missing("category_id"))?;
+    }
+    if let Some(id) = project_id {
+        projects::get(conn, id).map_err(missing("project_id"))?;
+    }
+    Ok(())
+}
+
+fn check_priority(priority: u8) -> AppResult<u8> {
+    if priority > 3 {
+        return Err(ValidationError::new("priority", "must be 0 to 3").into());
+    }
+    Ok(priority)
+}
+
+fn check_tags(tags: Vec<Slug>) -> AppResult<Vec<Slug>> {
+    let tags = slug::dedupe(tags);
+    if tags.len() > MAX_TAGS {
+        return Err(ValidationError::new("tags", format!("at most {MAX_TAGS} tags")).into());
+    }
+    Ok(tags)
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+
+/// Where in a sibling group to place a task.
+enum Slot<'a> {
+    First,
+    Last,
+    After(&'a str),
+}
+
+/// Picks a position for a task entering a sibling group, re-spacing the group
+/// when there is no room at the chosen slot.
+fn position_for(
+    w: &mut Writer<'_>,
+    list_id: &str,
+    parent_id: Option<&str>,
+    moving: Option<&str>,
+    slot: &Slot<'_>,
+) -> AppResult<i64> {
+    let siblings = sibling_ids(w.conn(), list_id, parent_id, moving)?;
+    let index = match slot {
+        Slot::First => 0,
+        Slot::Last => siblings.len(),
+        Slot::After(after) => {
+            siblings
+                .iter()
+                .position(|(id, _)| id == after)
+                .ok_or_else(|| ValidationError::new("after", "is not a task in the destination group"))?
+                + 1
+        }
+    };
+    let prev = index.checked_sub(1).map(|i| siblings[i].1);
+    let next = siblings.get(index).map(|(_, position)| *position);
+    if let Some(position) = ordering::between(prev, next) {
+        return Ok(position);
+    }
+
+    // No room: re-space the whole group, keeping a slot free at `index`.
+    let rev = w.rev()?;
+    let now = w.now().as_str().to_owned();
+    let mut fresh = ordering::respaced(siblings.len() + 1);
+    let mut reserved = 0;
+    for (i, position) in fresh.by_ref().enumerate() {
+        if i == index {
+            reserved = position;
+            continue;
+        }
+        let sibling = &siblings[if i < index { i } else { i - 1 }].0;
+        w.conn().execute(
+            "UPDATE tasks SET position = ?2, updated_at = ?3, rev = ?4 WHERE id = ?1",
+            params![sibling, position, now, rev],
+        )?;
+    }
+    Ok(reserved)
+}
+
+/// Stamps `task` with this transaction's rev and time and writes every
+/// mutable column.
+fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
+    task.rev = w.rev()?;
+    task.updated_at = w.now().clone();
+    w.conn().execute(
+        "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, status = ?6,
+             due_date = ?7, due_time = ?8, remind_at = ?9, priority = ?10, category_id = ?11,
+             project_id = ?12, tags = ?13, position = ?14, completed_at = ?15,
+             updated_at = ?16, deleted_at = ?17, rev = ?18
+         WHERE id = ?1",
+        params![
+            task.id,
+            task.list_id,
+            task.parent_id,
+            task.title,
+            task.notes,
+            task.status.as_str(),
+            task.due_date.as_ref().map(DueDate::as_str),
+            task.due_time.as_ref().map(DueTime::as_str),
+            task.remind_at.as_ref().map(Timestamp::as_str),
+            task.priority,
+            task.category_id,
+            task.project_id,
+            serde_json::to_string(&task.tags).expect("slugs always serialize"),
+            task.position,
+            task.completed_at.as_ref().map(Timestamp::as_str),
+            task.updated_at.as_str(),
+            task.deleted_at.as_ref().map(Timestamp::as_str),
+            task.rev,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Creates a task. A top-level task goes first in its list; a subtask goes
+/// last under its parent.
+pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task> {
+    let title = text::title("title", &input.title)?;
+    let notes = input
+        .notes
+        .as_deref()
+        .map(text::notes)
+        .transpose()?
+        .unwrap_or_default();
+    check_due(input.due_date.as_ref(), input.due_time.as_ref())?;
+    let priority = check_priority(input.priority.unwrap_or(0))?;
+    let tags = check_tags(input.tags.unwrap_or_default())?;
+    check_labels(
+        w.conn(),
+        input.category_id.as_deref(),
+        input.project_id.as_deref(),
+    )?;
+
+    let parent = input
+        .parent_id
+        .as_deref()
+        .map(|id| check_parent(w.conn(), id, input.list_id.as_deref()))
+        .transpose()?;
+    let list_id = match (&input.list_id, &parent) {
+        (_, Some(parent)) => parent.list_id.clone(),
+        (Some(list_id), None) => lists::get(w.conn(), list_id)?.id,
+        (None, None) => lists::first(w.conn())?.id,
+    };
+    let parent_id = parent.map(|p| p.id);
+    let slot = if parent_id.is_some() {
+        Slot::Last
+    } else {
+        Slot::First
+    };
+    let position = position_for(w, &list_id, parent_id.as_deref(), None, &slot)?;
+
+    let id = new_id();
+    let rev = w.rev()?;
+    let now = w.now().as_str().to_owned();
+    let external_id = input.external_id.clone();
+    w.conn()
+        .execute(
+            "INSERT INTO tasks (id, list_id, parent_id, title, notes, status, due_date, due_time,
+                 remind_at, priority, category_id, project_id, tags, position, created_by,
+                 external_id, created_at, updated_at, rev)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
+            params![
+                id,
+                list_id,
+                parent_id,
+                title,
+                notes,
+                input.due_date.as_ref().map(DueDate::as_str),
+                input.due_time.as_ref().map(DueTime::as_str),
+                input.remind_at.as_ref().map(Timestamp::as_str),
+                priority,
+                input.category_id,
+                input.project_id,
+                serde_json::to_string(&tags).expect("slugs always serialize"),
+                position,
+                actor,
+                input.external_id,
+                now,
+                rev,
+            ],
+        )
+        .map_err(|e| {
+            AppError::on_unique_violation(e, || {
+                format!(
+                    "a task with external_id `{}` already exists",
+                    external_id.unwrap_or_default()
+                )
+            })
+        })?;
+    events::record(w, &id, EventKind::Created, actor, json!({}))?;
+    get(w.conn(), &id)
+}
+
+/// Applies a partial update and records which fields changed.
+pub fn update(w: &mut Writer<'_>, actor: &str, id: &str, input: TaskPatch) -> AppResult<Task> {
+    let mut task = get(w.conn(), id)?;
+    let mut changed: Vec<&'static str> = Vec::new();
+
+    if let Some(title) = input.title {
+        let title = text::title("title", &title)?;
+        if title != task.title {
+            task.title = title;
+            changed.push("title");
+        }
+    }
+    if let Some(notes) = input.notes {
+        let notes = text::notes(&notes)?;
+        if notes != task.notes {
+            task.notes = notes;
+            changed.push("notes");
+        }
+    }
+    // Clearing the date also clears the time, unless the patch sets a time
+    // (which `check_due` then rejects).
+    let clears_date = matches!(input.due_date, Some(None));
+    if patch::apply(&mut task.due_date, input.due_date) {
+        changed.push("due_date");
+    }
+    let due_time = match input.due_time {
+        None if clears_date => Some(None),
+        other => other,
+    };
+    if patch::apply(&mut task.due_time, due_time) {
+        changed.push("due_time");
+    }
+    check_due(task.due_date.as_ref(), task.due_time.as_ref())?;
+    if patch::apply(&mut task.remind_at, input.remind_at) {
+        changed.push("remind_at");
+    }
+    if let Some(priority) = input.priority {
+        let priority = check_priority(priority)?;
+        if priority != task.priority {
+            task.priority = priority;
+            changed.push("priority");
+        }
+    }
+    if let Some(Some(category_id)) = &input.category_id {
+        check_labels(w.conn(), Some(category_id), None)?;
+    }
+    if patch::apply(&mut task.category_id, input.category_id) {
+        changed.push("category_id");
+    }
+    if let Some(Some(project_id)) = &input.project_id {
+        check_labels(w.conn(), None, Some(project_id))?;
+    }
+    if patch::apply(&mut task.project_id, input.project_id) {
+        changed.push("project_id");
+    }
+    if let Some(tags) = input.tags {
+        let tags = check_tags(tags)?;
+        if tags != task.tags {
+            task.tags = tags;
+            changed.push("tags");
+        }
+    }
+
+    if changed.is_empty() {
+        return Ok(task);
+    }
+    save(w, &mut task)?;
+    events::record(w, id, EventKind::Updated, actor, json!({ "fields": changed }))?;
+    Ok(task)
+}
+
+/// Marks a task done or open again. Setting the status it already has is a no-op.
+pub fn set_status(w: &mut Writer<'_>, actor: &str, id: &str, status: TaskStatus) -> AppResult<Task> {
+    let mut task = get(w.conn(), id)?;
+    if task.status == status {
+        return Ok(task);
+    }
+    task.status = status;
+    task.completed_at = match status {
+        TaskStatus::Done => Some(w.now().clone()),
+        TaskStatus::Open => None,
+    };
+    save(w, &mut task)?;
+    let kind = match status {
+        TaskStatus::Done => EventKind::Completed,
+        TaskStatus::Open => EventKind::Reopened,
+    };
+    events::record(w, id, kind, actor, json!({}))?;
+    Ok(task)
+}
+
+/// Moves a task to another place: another list, under another parent, or
+/// after another sibling. Subtasks follow their parent to a new list.
+pub fn move_to(w: &mut Writer<'_>, actor: &str, id: &str, input: &MoveTask) -> AppResult<Task> {
+    let mut task = get(w.conn(), id)?;
+    let list_id = match input.list_id.as_deref() {
+        Some(list_id) => lists::get(w.conn(), list_id)?.id,
+        None => task.list_id.clone(),
+    };
+    let parent_id = match input.parent_id.as_deref() {
+        Some(parent_id) if parent_id == id => {
+            return Err(ValidationError::new("parent_id", "a task can't be its own parent").into());
+        }
+        Some(parent_id) => {
+            if has_subtasks(w.conn(), id)? {
+                return Err(
+                    ValidationError::new("parent_id", "a task with subtasks can't become a subtask").into(),
+                );
+            }
+            Some(check_parent(w.conn(), parent_id, Some(&list_id))?.id)
+        }
+        None => None,
+    };
+    let slot = match input.after.as_deref() {
+        Some(after) if after == id => {
+            return Err(ValidationError::new("after", "a task can't be placed after itself").into());
+        }
+        Some(after) => Slot::After(after),
+        None => Slot::First,
+    };
+    task.position = position_for(w, &list_id, parent_id.as_deref(), Some(id), &slot)?;
+
+    let list_changed = list_id != task.list_id;
+    task.list_id.clone_from(&list_id);
+    task.parent_id.clone_from(&parent_id);
+    save(w, &mut task)?;
+    if list_changed {
+        w.conn().execute(
+            "UPDATE tasks SET list_id = ?2, updated_at = ?3, rev = ?4
+             WHERE parent_id = ?1 AND deleted_at IS NULL",
+            params![id, list_id, task.updated_at.as_str(), task.rev],
+        )?;
+    }
+    events::record(
+        w,
+        id,
+        EventKind::Moved,
+        actor,
+        json!({ "list_id": list_id, "parent_id": parent_id, "after": input.after }),
+    )?;
+    Ok(task)
+}
+
+/// Deletes a task and its subtasks.
+pub fn delete(w: &mut Writer<'_>, actor: &str, id: &str) -> AppResult<()> {
+    get(w.conn(), id)?;
+    let rev = w.rev()?;
+    let now = w.now().as_str().to_owned();
+    w.conn().execute(
+        "UPDATE tasks SET deleted_at = ?2, updated_at = ?2, rev = ?3
+         WHERE (id = ?1 OR parent_id = ?1) AND deleted_at IS NULL",
+        params![id, now, rev],
+    )?;
+    events::record(w, id, EventKind::Deleted, actor, json!({}))?;
+    Ok(())
+}
