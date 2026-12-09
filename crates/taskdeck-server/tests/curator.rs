@@ -181,3 +181,29 @@ async fn reminders_and_a_better_list() {
         .collect();
     assert_eq!(by_curator, [&json!("updated"), &json!("moved")]);
 }
+
+#[tokio::test]
+async fn a_repeat_becomes_a_rule_starting_on_its_first_day() {
+    let model = Arc::new(Scripted {
+        answer: Mutex::new(Suggestion {
+            title: Some("Water the plants".into()),
+            recurrence: Some("every sunday".into()),
+            ..Suggestion::default()
+        }),
+        seen: Mutex::default(),
+        gate: None,
+    });
+    let app = app_with(model);
+    let id = app
+        .task(json!({ "title": "add a task to water the plants every sunday" }))
+        .await;
+
+    let task = curated(&app, &id).await;
+    assert_eq!(task["title"], "Water the plants");
+    assert_eq!(task["recurrence"], "every week on sun");
+    // With no date given, the series starts on the first Sunday from today.
+    let due: jiff::civil::Date = task["due_date"].as_str().unwrap().parse().unwrap();
+    let today = jiff::Timestamp::now().to_zoned(TimeZone::UTC).date();
+    assert_eq!(due.weekday(), jiff::civil::Weekday::Sunday);
+    assert!(due >= today && due < today + jiff::Span::new().days(7));
+}

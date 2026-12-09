@@ -29,6 +29,12 @@ in a hurry on a phone. You reply with the fields to change.
 added. A date with no year means the next time that date comes round.
 - Times: \"at 3\", \"9am\", \"noon\" or \"by 5pm\" become due_time (24-hour HH:MM). A time with no \
 date means today if that time is still ahead, otherwise tomorrow, so set due_date too.
+- Repeats: \"every sunday\", \"daily\", \"every weekday\", \"every other week\", \"each month on the \
+1st\", \"every 3 days\" or \"yearly on dec 24\" become recurrence, written as a rule such as \
+\"every week on sun\", \"every day\", \"every weekday\", \"every 2 weeks\", \"every month on day 1\", \
+\"every month on last fri\", \"every 3 days\" or \"every year on dec 24\". Add \"after done\" for \
+\"3 days after I last did it\", and \"until YYYY-MM-DD\" for an end. Set due_date only if the person \
+names a first date; otherwise leave it null and the app starts on the first matching day.
 - Priority: \"urgent\", \"asap\", \"important\", \"high priority\" or \"!!!\" mean 3; \"medium \
 priority\" or \"!!\" mean 2; \"low priority\", \"whenever\", \"someday\" or a single \"!\" mean 1. \
 Otherwise leave priority null.
@@ -45,7 +51,7 @@ belongs to one of the listed projects. Use ids exactly as listed; never invent o
 - Tags: a #word in the title is a tag; put the word in tags, lowercase. Otherwise suggest tags only \
 from the tags in use, and only when they plainly apply.
 - Title: take out every word you turned into a field (\"remind me to\", \"due april 12\", \
-\"urgent\", \"add to shopping\", #tags). Keep the rest in the person's own words: fix obvious \
+\"every sunday\", \"urgent\", \"add to shopping\", #tags). Keep the rest in the person's own words: fix obvious \
 typos and capitalise the first letter, but don't rephrase, embellish or add anything.
 - If the title carries detail that would sit better in the notes (numbers, links, a long \
 explanation), move that detail to notes and keep the title a short action.
@@ -61,7 +67,7 @@ pub fn schema() -> Value {
         "additionalProperties": false,
         "required": [
             "title", "notes", "due_date", "due_time", "remind_date", "remind_time",
-            "priority", "list_id", "project_id", "category_id", "tags"
+            "recurrence", "priority", "list_id", "project_id", "category_id", "tags"
         ],
         "properties": {
             "title": nullable(json!({ "type": "string" }), "The tidied title"),
@@ -70,6 +76,10 @@ pub fn schema() -> Value {
             "due_time": nullable(json!({ "type": "string" }), "HH:MM, 24-hour"),
             "remind_date": nullable(json!({ "type": "string", "format": "date" }), "When to remind, YYYY-MM-DD"),
             "remind_time": nullable(json!({ "type": "string" }), "When to remind, HH:MM, 24-hour"),
+            "recurrence": nullable(
+                json!({ "type": "string" }),
+                "A repeat rule, such as \"every week on sun\" or \"every month on last fri\""
+            ),
             "priority": nullable(json!({ "type": "integer", "enum": [1, 2, 3] }), "3 is highest"),
             "list_id": nullable(json!({ "type": "string" }), "The id of a listed list to move to"),
             "project_id": nullable(json!({ "type": "string" }), "The id of a listed project"),

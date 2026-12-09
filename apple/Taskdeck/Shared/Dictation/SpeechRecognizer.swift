@@ -28,8 +28,11 @@ final class SpeechRecognizer {
 
     /// Asks for speech recognition and the microphone, the first time only.
     static func requestAccess() async throws {
+        // The system answers on a queue of its own. A closure written here would
+        // otherwise be main-actor isolated, and Swift traps when it runs off
+        // the main thread, so it's marked @Sendable to leave it nonisolated.
         let speech = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status) }
         }
         guard speech == .authorized else { throw Failure.speechDenied }
         #if os(iOS)

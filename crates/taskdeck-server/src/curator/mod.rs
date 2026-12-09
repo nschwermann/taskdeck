@@ -8,6 +8,7 @@
 //! * moves dates, times and urgency out of the title into `due_date`,
 //!   `due_time` and `priority`,
 //! * turns "remind me" into a reminder (`remind_at`),
+//! * turns "every Sunday" into a repeat rule (`recurrence`),
 //! * trims the title, moving detail that belongs in the notes there,
 //! * files the task under a project or category that already exists, and
 //!   tags it with tags in use or `#hashtags` the person typed,
@@ -33,7 +34,7 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use taskdeck_core::api::{Category, List, MoveTask, Project, Task, TaskPatch, TaskStatus};
-use taskdeck_core::{DueDate, DueTime, Slug, Timestamp, text};
+use taskdeck_core::{DueDate, DueTime, Recurrence, Slug, Timestamp, text};
 use tokio::sync::mpsc;
 
 use crate::db::{Db, categories, lists, projects, tasks};
@@ -227,6 +228,7 @@ impl Brief {
             "due_date": task.due_date,
             "due_time": task.due_time,
             "has_reminder": task.remind_at.is_some(),
+            "recurrence": task.recurrence,
             "priority": task.priority,
             "project_id": task.project_id,
             "category_id": task.category_id,
@@ -263,6 +265,8 @@ pub struct Suggestion {
     pub remind_date: Option<String>,
     /// What time to remind them, `HH:MM` in their time zone.
     pub remind_time: Option<String>,
+    /// A repeat rule, such as `every week on sun`.
+    pub recurrence: Option<String>,
     /// A priority, 1 (low) to 3 (high).
     pub priority: Option<i64>,
     /// The id of an existing list to move the task to.
@@ -361,6 +365,18 @@ pub fn plan(
         && at > now
     {
         patch.remind_at = Some(Some(Timestamp::from_instant(at)));
+    }
+
+    // The server starts the series on the first day the rule names, from
+    // the due date if there is one, else today.
+    if task.recurrence.is_none()
+        && task.parent_id.is_none()
+        && let Some(rule) = suggestion
+            .recurrence
+            .as_deref()
+            .and_then(|rule| Recurrence::parse(rule).ok())
+    {
+        patch.recurrence = Some(Some(rule));
     }
 
     if task.priority == 0
@@ -665,6 +681,35 @@ mod tests {
         assert_eq!(patch.due_date, Some(Some(DueDate::parse("2027-04-01").unwrap())));
         assert_eq!(patch.project_id, Some(Some("p1".into())));
         assert!(patch.due_time.is_none() && patch.priority.is_none() && patch.tags.is_none());
+    }
+
+    #[test]
+    fn a_repeat_becomes_a_rule_unless_one_is_set_or_it_is_a_subtask() {
+        let suggestion = Suggestion {
+            recurrence: Some("every sunday".into()),
+            ..Suggestion::default()
+        };
+        let rule = Recurrence::parse("every sunday").unwrap();
+        let fresh = task("Water the plants every Sunday");
+        assert_eq!(
+            planned(&fresh, suggestion.clone(), &labels()).recurrence,
+            Some(Some(rule.clone()))
+        );
+
+        let mut set = fresh.clone();
+        set.due_date = Some(DueDate::parse("2026-12-14").unwrap());
+        set.recurrence = Some(Recurrence::parse("every day").unwrap());
+        assert_eq!(planned(&set, suggestion.clone(), &labels()).recurrence, None);
+
+        let mut subtask = fresh.clone();
+        subtask.parent_id = Some("t0".into());
+        assert_eq!(planned(&subtask, suggestion, &labels()).recurrence, None);
+
+        let nonsense = Suggestion {
+            recurrence: Some("whenever I feel like it".into()),
+            ..Suggestion::default()
+        };
+        assert_eq!(planned(&fresh, nonsense, &labels()).recurrence, None);
     }
 
     #[test]
