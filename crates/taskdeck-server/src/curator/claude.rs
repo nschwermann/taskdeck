@@ -15,9 +15,6 @@ use super::{Brief, CuratorConfig, CuratorError, Model, Suggestion};
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
-/// Lets the API rerun a request that a safety classifier declines on
-/// another model, instead of returning nothing.
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const TIMEOUT: Duration = Duration::from_secs(90);
 /// Enough for low-effort thinking plus a few short fields.
 const MAX_TOKENS: u32 = 8000;
@@ -79,11 +76,11 @@ pub fn request_body(model: &str, brief: &Brief) -> Value {
             "effort": "low",
             "format": { "type": "json_schema", "schema": schema() }
         },
-        "fallbacks": "default",
     })
 }
 
-/// Reads the suggestion out of a successful response body.
+/// Reads the suggestion out of a successful response body. A refusal is an
+/// error like any other: the task simply stays as typed.
 pub fn parse_reply(body: &Value) -> Result<Suggestion, CuratorError> {
     match body["stop_reason"].as_str() {
         Some("end_turn") => {}
@@ -131,7 +128,6 @@ impl Model for Claude {
             .post(ENDPOINT)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", API_VERSION)
-            .header("anthropic-beta", FALLBACK_BETA)
             .header("content-type", "application/json")
             .send(body.as_str())?;
         let status = response.status().as_u16();
