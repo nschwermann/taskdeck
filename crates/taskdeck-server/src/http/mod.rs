@@ -13,6 +13,7 @@
 
 mod auth;
 pub mod blocks;
+pub mod calendar;
 pub mod categories;
 pub mod changes;
 pub mod lists;
@@ -26,7 +27,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request, St
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -35,6 +36,7 @@ pub use self::auth::AuthedActor;
 use crate::curator::Curator;
 use crate::db::Db;
 use crate::error::AppError;
+use crate::gcal::GoogleCalendar;
 use crate::mcp::TaskdeckMcp;
 use crate::oauth::{self, OAuth};
 
@@ -47,6 +49,9 @@ pub struct AppState {
     pub curator: Option<Curator>,
     /// Signs MCP clients in, if it's configured.
     pub oauth: Option<Arc<OAuth>>,
+    /// Reads the person's Google Calendar and writes blocks to it, when the
+    /// server's Google client is configured.
+    pub calendar: Option<Arc<GoogleCalendar>>,
     /// The person's IANA time zone, if known, for the MCP tools' instructions.
     pub time_zone: Option<String>,
 }
@@ -58,7 +63,17 @@ impl AppState {
             db: Arc::new(db),
             curator: None,
             oauth: None,
+            calendar: None,
             time_zone: None,
+        }
+    }
+
+    /// Reads and writes Google Calendar through `calendar`.
+    #[must_use]
+    pub fn with_calendar(self, calendar: Arc<GoogleCalendar>) -> Self {
+        Self {
+            calendar: Some(calendar),
+            ..self
         }
     }
 
@@ -136,13 +151,19 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/blocks/{id}/skip", post(blocks::skip))
         .route("/agenda", get(blocks::agenda))
+        .route("/calendar", get(calendar::status).delete(calendar::disconnect))
+        .route("/calendar/connect", post(calendar::connect))
+        .route("/calendar/calendars", get(calendar::calendars))
+        .route("/calendar/read", put(calendar::set_read))
+        .route("/calendar/events", get(calendar::events))
         .route("/changes", get(changes::since))
         // The largest valid body (a task with 20,000 characters of notes) is
         // well under this; axum's default would allow 2 MiB.
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_token));
 
-    let mcp = TaskdeckMcp::new(Arc::clone(&state.db), state.time_zone.as_deref());
+    let mcp = TaskdeckMcp::new(Arc::clone(&state.db), state.time_zone.as_deref())
+        .with_calendar(state.calendar.clone());
     let mcp = Router::new()
         .route_service("/mcp", mcp.service())
         .route_layer(middleware::from_fn_with_state(

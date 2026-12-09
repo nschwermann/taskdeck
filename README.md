@@ -135,7 +135,7 @@ Each token's name is recorded as the actor on everything it does, so a task's hi
 
 ### MCP for AI assistants
 
-`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has nineteen tools: list, get, create, update, complete, skip, reopen, move and delete tasks, see a task's history, list your lists, projects and categories, read the agenda for some days, and list, create, update, skip a day of and delete time blocks. Changes are recorded under the client's name.
+`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has nineteen tools: list, get, create, update, complete, skip, reopen, move and delete tasks, see a task's history, list your lists, projects and categories, read the agenda for some days (with your Google Calendar events, when connected), and list, create, update, skip a day of and delete time blocks. Changes are recorded under the client's name.
 
 Clients sign in with OAuth, and you sign in with Google. To turn it on:
 
@@ -157,6 +157,20 @@ taskdeck-server oauth revoke 0193ab12 # sign one out (its id, or the first few c
 ```
 
 Without OAuth, `/mcp` still accepts an API token as `Authorization: Bearer <token>`, for clients that let you set a header.
+
+### Google Calendar
+
+With Google Calendar connected, the agenda shows your events next to your time blocks, and each block is written to a calendar of Taskdeck's own named "Taskdeck". A protected block (one for a High-priority task, unless you say otherwise) shows you as busy; any other block shows you as free, so a booking page can still offer that time. When a meeting lands on a block, the agenda marks the clash, and you or an assistant move the block.
+
+It uses the Google OAuth client from the MCP setup above, so set that up first. Then, once:
+
+1. In the Google Cloud project that owns the OAuth client, enable the **Google Calendar API**.
+2. On the consent screen's **Data Access** page, add the scopes `calendar.app.created`, `calendar.calendarlist.readonly` and `calendar.events.readonly`.
+3. On the **Audience** page, set the publishing status to **In production**. In "Testing", Google expires the server's access after seven days. An unverified app works for its owner; Google just shows a warning screen while you connect.
+4. Run `taskdeck calendar connect` and approve in the browser. The server reads your primary calendar at first; `taskdeck calendar ls` and `taskdeck calendar read <name>` pick others.
+5. If you take bookings, open your booking page's settings in Google Calendar and have it check the "Taskdeck" calendar for conflicts, so protected blocks can't be booked over.
+
+The server reads events when asked (and keeps them for a minute), and writes blocks a couple of seconds after any change, plus every quarter hour to catch up after a failure. Past blocks stay on the calendar as a record. `taskdeck calendar status` shows the last write and any problem; `taskdeck calendar disconnect` revokes the server's access and leaves the "Taskdeck" calendar in place.
 
 ## The `taskdeck` CLI
 
@@ -195,8 +209,9 @@ taskdeck skip 7c2e91ab                       # move a repeating task on without 
 taskdeck block add 7c2e91ab --on tomorrow --start 09:00 --length 3h --repeat "every weekday"
 taskdeck block add --title Focus --start 14:00 --length 90m --protect
 taskdeck block ls                            # also block edit, block rm, block skip <id> <date>
-taskdeck agenda                              # today: blocks by time, then what's due
+taskdeck agenda                              # today: blocks and calendar events by time, then what's due
 taskdeck agenda tomorrow --days 7
+taskdeck calendar connect                    # also calendar status, ls, read <name> [--off], disconnect
 ```
 
 **Repeating tasks.** `--repeat` takes a phrase: `every day`, `every 3 days`, `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`, `every month on last day`, `every month on 2nd tue`, `every year on dec 24`. Add `after done` to count from when you finish (`every 2 weeks after done`) and `until 2027-06-01` to end it. A repeating task stays one task: `done` moves its due date to the next occurrence (the first after both the old due date and today), carries its reminder and subtasks along, and the history keeps every completion. A rule that has run out closes the task.
@@ -245,7 +260,8 @@ All endpoints except `/healthz` need `Authorization: Bearer <token>`. Errors are
 | `POST /v1/tasks/{id}/complete` · `/reopen` · `/skip` · `/move` | Status changes and placement. The server assigns positions. A repeating task moves to its next due date instead of closing. |
 | `GET/POST /v1/tasks/{id}/events` | A task's history, and client events such as `agent_launched`. |
 | `/v1/lists`, `/v1/projects`, `/v1/categories`, `/v1/blocks` | The same CRUD shape. `POST /v1/blocks/{id}/skip` drops one day of a repeating block. |
-| `GET /v1/agenda?from=&to=` | The plan for up to 63 days: each block occurrence, what's due, and what's overdue. |
+| `GET /v1/agenda?from=&to=` | The plan for up to 63 days: each block occurrence, what's due, what's overdue and, with Google Calendar connected, your events and the blocks they clash with. |
+| `/v1/calendar` | Google Calendar: `GET` the status, `POST /connect` for the URL to approve, `GET /calendars`, `PUT /read` to pick calendars, `GET /events`, `DELETE` to disconnect. |
 | `GET /v1/changes?since=<cursor>` | Everything written since the cursor, deletions included. This is how apps stay in sync. |
 
 ## Memory
@@ -282,7 +298,7 @@ make -C apple test                                      # TaskdeckKit (Swift)
 2. ✅ **CLI, agent skill and deploy:** `taskdeck` for the terminal and for agents, backups to S3-compatible storage, and the Railway deploy.
 3. ✅ **TaskdeckKit and the Mac app:** the generated Swift client, the sync engine and local store, and the main window.
 4. ✅ **Remote MCP server:** an `/mcp` endpoint, so AI assistants such as Claude can read and edit tasks over the Model Context Protocol. Clients sign in with OAuth, and the server hands the login itself to Google.
-5. **Scheduling:** repeating tasks, time blocks and the agenda are in the server, the CLI and MCP. Next: Google Calendar (read busy times, write blocks to a Taskdeck calendar, busy when protected and free otherwise), then repeat rules and blocks in the apps, then a day and week calendar view with drag and drop.
+5. **Scheduling:** repeating tasks, time blocks, the agenda and Google Calendar (your events in the agenda, blocks written to a Taskdeck calendar, busy when protected and free otherwise) are in the server, the CLI and MCP, and repeat rules are in the apps. Next: blocks and events in the apps, then a day and week calendar view with drag and drop.
 6. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
 7. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
 8. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.

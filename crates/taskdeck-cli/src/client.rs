@@ -10,8 +10,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use taskdeck_core::DueDate;
 use taskdeck_core::api::{
-    Agenda, Block, BlockPatch, BlockQuery, Category, List, MoveTask, NewBlock, NewTask, Occurrence, Problem,
-    Project, SkipBlock, Task, TaskPatch, TaskQuery,
+    Agenda, Block, BlockPatch, BlockQuery, CalendarInfo, CalendarStatus, Category, ConnectUrl, List,
+    MoveTask, NewBlock, NewTask, Occurrence, Problem, Project, ReadCalendars, SkipBlock, Task, TaskPatch,
+    TaskQuery,
 };
 use ureq::Agent;
 use ureq::http::Response;
@@ -186,6 +187,31 @@ impl Client {
         )
     }
 
+    /// `GET /v1/calendar`
+    pub fn calendar_status(&self) -> Result<CalendarStatus, CliError> {
+        self.get("/v1/calendar", &[])
+    }
+
+    /// `POST /v1/calendar/connect`
+    pub fn calendar_connect(&self) -> Result<ConnectUrl, CliError> {
+        self.send::<(), _>("POST", "/v1/calendar/connect", None)
+    }
+
+    /// `GET /v1/calendar/calendars`
+    pub fn calendars(&self) -> Result<Vec<CalendarInfo>, CliError> {
+        self.get("/v1/calendar/calendars", &[])
+    }
+
+    /// `PUT /v1/calendar/read`
+    pub fn set_read_calendars(&self, calendar_ids: Vec<String>) -> Result<CalendarStatus, CliError> {
+        self.send("PUT", "/v1/calendar/read", Some(&ReadCalendars { calendar_ids }))
+    }
+
+    /// `DELETE /v1/calendar`
+    pub fn calendar_disconnect(&self) -> Result<(), CliError> {
+        self.delete("/v1/calendar")
+    }
+
     fn delete(&self, path: &str) -> Result<(), CliError> {
         let url = format!("{}{path}", self.url);
         let response = self
@@ -234,6 +260,7 @@ impl Client {
         };
         let request = match method {
             "POST" => self.agent.post(&url),
+            "PUT" => self.agent.put(&url),
             "PATCH" => self.agent.patch(&url),
             other => unreachable!("no {other} requests carry a body here"),
         };

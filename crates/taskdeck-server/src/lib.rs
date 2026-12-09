@@ -7,6 +7,7 @@
 //! * [`curator`] has Claude tidy tasks people add from their devices.
 //! * [`mcp`] offers the tasks as tools to AI assistants, at `/mcp`.
 //! * [`oauth`] signs MCP clients in, with Google as the identity provider.
+//! * [`gcal`] reads the person's Google Calendar and writes time blocks to it.
 //!
 //! The binary (`main.rs`) adds the command line: `serve`, `token …`,
 //! `backup …` and `openapi`.
@@ -16,6 +17,7 @@ pub mod config;
 pub mod curator;
 pub mod db;
 pub mod error;
+pub mod gcal;
 mod hex;
 pub mod http;
 pub mod mcp;

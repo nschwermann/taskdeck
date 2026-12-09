@@ -27,6 +27,13 @@ pub enum AppError {
     /// No valid token was presented.
     #[error("a valid bearer token is required")]
     Unauthorized,
+    /// The token is valid but may not do this, such as an agent token
+    /// connecting a Google account.
+    #[error("{0}")]
+    Forbidden(String),
+    /// An outside service (Google) failed or refused.
+    #[error("{0}")]
+    Upstream(String),
     /// The database failed. Details are logged, never sent to the client.
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
@@ -44,6 +51,8 @@ impl AppError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Upstream(_) => StatusCode::BAD_GATEWAY,
             Self::Database(_) | Self::Corrupt(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

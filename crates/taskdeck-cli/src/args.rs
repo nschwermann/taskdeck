@@ -80,8 +80,34 @@ pub enum Command {
     /// Time blocks: time set aside to work on a task, or free-standing.
     #[command(subcommand)]
     Block(BlockCommand),
-    /// Show the plan for a day: time blocks by time, then what's due.
+    /// Show the plan for a day: time blocks and calendar events by time, then
+    /// what's due.
     Agenda(AgendaArgs),
+    /// Google Calendar: connect it, and choose which calendars to read.
+    #[command(subcommand)]
+    Calendar(CalendarCommand),
+}
+
+/// `calendar` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum CalendarCommand {
+    /// Connect Google Calendar: opens Google's consent page in your browser.
+    Connect,
+    /// Show whether it's connected and how writing blocks to it went.
+    Status,
+    /// List your Google calendars; `*` marks the ones whose events are read.
+    Ls,
+    /// Read these calendars' events too (by name or id), or stop with --off.
+    Read {
+        /// Calendar names or ids, as `calendar ls` shows them.
+        #[arg(required = true)]
+        calendars: Vec<String>,
+        /// Stop reading them instead.
+        #[arg(long)]
+        off: bool,
+    },
+    /// Disconnect Google Calendar. The "Taskdeck" calendar stays in Google.
+    Disconnect,
 }
 
 /// `block` subcommands.

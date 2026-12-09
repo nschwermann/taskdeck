@@ -96,14 +96,16 @@ pub async fn skip(
 /// The plan for one or more days: every time block on them (repeating ones
 /// expanded), the open tasks due, and, when the days include today, the open
 /// tasks overdue from before them. Defaults to today in the server's time zone.
+/// With Google Calendar connected it also has the person's events, and each
+/// block lists the busy events that overlap it (`clashes`); if Google can't
+/// be read, `calendar_error` says why and `events` is empty.
 #[utoipa::path(get, operation_id = "getAgenda", path = "/v1/agenda", tag = "blocks", params(AgendaQuery),
     responses((status = 200, body = Agenda), (status = 400, response = BadRequest), (status = 422, response = Invalid)))]
 pub async fn agenda(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<AgendaQuery>,
 ) -> AppResult<ApiJson<Agenda>> {
-    let today = app.db.today();
-    app.db
-        .read(|conn| blocks::agenda(conn, &query, today))
+    crate::gcal::agenda(&app.db, app.calendar.as_ref(), &query)
+        .await
         .map(ApiJson)
 }

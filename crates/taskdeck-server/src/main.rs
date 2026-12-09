@@ -13,6 +13,8 @@ use taskdeck_server::curator::{Curator, CuratorConfig};
 use taskdeck_server::db::Db;
 use taskdeck_server::db::oauth as grants;
 use taskdeck_server::db::tokens::{self, TokenKind};
+use taskdeck_server::gcal::GoogleCalendar;
+use taskdeck_server::gcal::google::HttpGoogle;
 use taskdeck_server::http::{self, AppState};
 use taskdeck_server::oauth::{HttpUpstream, OAuth, OAuthConfig};
 use taskdeck_server::{config, mcp, openapi};
@@ -309,7 +311,11 @@ fn serve(
         if let Some(config) = oauth {
             tracing::info!(public_url = %config.public_url, allowed = config.allowed_emails.len(), "OAuth on");
             let upstream = Arc::new(HttpUpstream::new(&config));
-            state = state.with_oauth(OAuth::new(config, upstream));
+            // Google Calendar connects through the same Google client.
+            let google = Arc::new(HttpGoogle::new(&config.google_client_id, &config.google_client_secret));
+            let calendar = GoogleCalendar::new(Arc::clone(&state.db), google);
+            tokio::spawn(Arc::clone(&calendar).run());
+            state = state.with_oauth(OAuth::new(config, upstream)).with_calendar(calendar);
         }
         if let Some(config) = curator {
             tracing::info!(model = %config.model, time_zone = ?config.time_zone.iana_name(), "curator on");

@@ -283,6 +283,57 @@ impl Recurrence {
         out
     }
 
+    /// The rule as an iCalendar `RRULE` value (RFC 5545), for a series whose
+    /// first occurrence is `base`, without `UNTIL`: an `UNTIL` must be an
+    /// instant when the series has a start time, so the caller adds it from
+    /// [`until`](Self::until). `None` for an `after done` rule, which has no
+    /// fixed schedule.
+    ///
+    /// A day that some months don't have (`on day 31`, `on feb 29`) falls
+    /// back to the month's last day, as it does here, through `BYSETPOS=-1`
+    /// over the candidate days.
+    pub fn rrule(&self, base: Date) -> Option<String> {
+        if self.after_done {
+            return None;
+        }
+        let rule = self.clone().anchored(base);
+        let interval = if rule.interval == 1 {
+            String::new()
+        } else {
+            format!(";INTERVAL={}", rule.interval)
+        };
+        let days = |mask: u8| -> String {
+            (0..7)
+                .filter(|d| mask & (1 << d) != 0)
+                .map(|d| ICAL_DAYS[d])
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let month_day = |day: i8| -> String {
+            if day >= 29 {
+                let candidates: Vec<String> = (28..=day).map(|d| d.to_string()).collect();
+                format!("BYMONTHDAY={};BYSETPOS=-1", candidates.join(","))
+            } else {
+                format!("BYMONTHDAY={day}")
+            }
+        };
+        Some(match rule.freq {
+            Freq::Day => format!("FREQ=DAILY{interval}"),
+            Freq::Weekday => format!("FREQ=WEEKLY{interval};WKST=MO;BYDAY={}", days(WEEKDAYS)),
+            Freq::Week(mask) => format!("FREQ=WEEKLY{interval};WKST=MO;BYDAY={}", days(mask)),
+            Freq::Month(Some(MonthDay::Day(day))) => format!("FREQ=MONTHLY{interval};{}", month_day(day)),
+            Freq::Month(Some(MonthDay::Last)) => format!("FREQ=MONTHLY{interval};BYMONTHDAY=-1"),
+            Freq::Month(Some(MonthDay::Nth(n, weekday))) => {
+                let day = ICAL_DAYS[usize::from(weekday.to_monday_zero_offset().unsigned_abs())];
+                format!("FREQ=MONTHLY{interval};BYDAY={n}{day}")
+            }
+            Freq::Year(Some((month, day))) => {
+                format!("FREQ=YEARLY{interval};BYMONTH={month};{}", month_day(day))
+            }
+            Freq::Month(None) | Freq::Year(None) => return None,
+        })
+    }
+
     fn within_until(&self, date: Date) -> Option<Date> {
         match &self.until {
             Some(until) if date > until.date() => None,
@@ -362,6 +413,7 @@ impl From<Recurrence> for String {
 }
 
 const DAY_NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const ICAL_DAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 const MONTH_NAMES: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
@@ -749,5 +801,46 @@ mod tests {
             r#""every week on mon,wed""#
         );
         assert!(serde_json::from_str::<Recurrence>(r#""sometimes""#).is_err());
+    }
+
+    #[test]
+    fn rules_become_rrules() {
+        // Thursday 10 December 2026.
+        let base = Date::constant(2026, 12, 10);
+        let cases = [
+            ("every day", "FREQ=DAILY"),
+            ("every 3 days", "FREQ=DAILY;INTERVAL=3"),
+            ("every weekday", "FREQ=WEEKLY;WKST=MO;BYDAY=MO,TU,WE,TH,FR"),
+            ("every week", "FREQ=WEEKLY;WKST=MO;BYDAY=TH"),
+            (
+                "every 2 weeks on mon,fri",
+                "FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=MO,FR",
+            ),
+            ("every month", "FREQ=MONTHLY;BYMONTHDAY=10"),
+            (
+                "every month on day 31",
+                "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1",
+            ),
+            ("every month on last day", "FREQ=MONTHLY;BYMONTHDAY=-1"),
+            ("every month on 2nd tue", "FREQ=MONTHLY;BYDAY=2TU"),
+            ("every 3 months on last fri", "FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR"),
+            ("every year", "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=10"),
+            (
+                "every year on feb 29",
+                "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=28,29;BYSETPOS=-1",
+            ),
+            (
+                "every week on tue until 2027-01-31",
+                "FREQ=WEEKLY;WKST=MO;BYDAY=TU",
+            ),
+        ];
+        for (text, rrule) in cases {
+            let rule = Recurrence::parse(text).unwrap();
+            assert_eq!(rule.rrule(base).as_deref(), Some(rrule), "{text}");
+        }
+        assert_eq!(
+            Recurrence::parse("every 3 days after done").unwrap().rrule(base),
+            None
+        );
     }
 }

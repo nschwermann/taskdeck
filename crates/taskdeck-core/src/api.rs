@@ -643,6 +643,14 @@ pub struct Agenda {
     pub due: Vec<Task>,
     /// Open tasks due before today, when the range includes today.
     pub overdue: Vec<Task>,
+    /// Events on the person's Google calendars in the range, by start, when
+    /// Google Calendar is connected. Empty otherwise, or when it couldn't be
+    /// read (see `calendar_error`).
+    #[serde(default)]
+    pub events: Vec<CalendarEvent>,
+    /// Why the calendar events are missing, when Google couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_error: Option<String>,
 }
 
 /// One occurrence of a time block.
@@ -672,6 +680,97 @@ pub struct AgendaBlock {
     pub is_protected: bool,
     /// Whether the block repeats.
     pub repeats: bool,
+    /// The ids of busy calendar events that overlap this occurrence: a
+    /// meeting booked over the block, which should move.
+    #[serde(default)]
+    pub clashes: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Google Calendar
+
+/// An event on one of the person's Google calendars. Times are local to the
+/// server's time zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarEvent {
+    /// Google's id for the event (one occurrence of a repeating event).
+    pub id: String,
+    /// The calendar it's on.
+    pub calendar_id: String,
+    /// The calendar's name.
+    pub calendar_name: String,
+    /// The calendar's colour, as `#rrggbb`.
+    pub color: Option<String>,
+    /// The event's title.
+    pub title: String,
+    /// Whether it lasts whole days rather than having times.
+    pub all_day: bool,
+    /// The day it starts.
+    #[schema(value_type = String, format = Date)]
+    pub start_date: DueDate,
+    /// The local time it starts; `null` for an all-day event.
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start_time: Option<DueTime>,
+    /// The day it ends: for an all-day event, its last day.
+    #[schema(value_type = String, format = Date)]
+    pub end_date: DueDate,
+    /// The local time it ends; `null` for an all-day event.
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub end_time: Option<DueTime>,
+    /// Whether it shows the person as busy. Events marked "free" don't.
+    pub busy: bool,
+    /// The event in Google Calendar on the web.
+    pub html_link: Option<String>,
+}
+
+/// Whether Google Calendar is connected, and how syncing is going.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarStatus {
+    /// Whether a Google account is connected.
+    pub connected: bool,
+    /// The connected Google account.
+    pub email: Option<String>,
+    /// The "Taskdeck" calendar time blocks are written to.
+    pub taskdeck_calendar_id: Option<String>,
+    /// The calendars whose events are read.
+    pub read_calendar_ids: Vec<String>,
+    /// When time blocks were last written to Google.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub last_sync_at: Option<Timestamp>,
+    /// What went wrong last, if the last sync failed. `reconnect needed`
+    /// means Google no longer accepts the connection.
+    pub last_error: Option<String>,
+}
+
+/// One of the person's Google calendars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarInfo {
+    /// Google's id for the calendar.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its colour, as `#rrggbb`.
+    pub color: Option<String>,
+    /// Whether it's the account's main calendar.
+    pub primary: bool,
+    /// Whether its events are read into the agenda.
+    pub read: bool,
+    /// Whether it's the "Taskdeck" calendar time blocks are written to.
+    pub taskdeck: bool,
+}
+
+/// The body that picks which calendars' events are read.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReadCalendars {
+    /// The calendars to read, by id. The Taskdeck calendar is never read.
+    pub calendar_ids: Vec<String>,
+}
+
+/// Where to send the person to connect Google Calendar.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ConnectUrl {
+    /// Open this in a browser; it's good for ten minutes.
+    pub url: String,
 }
 
 // ---------------------------------------------------------------------------

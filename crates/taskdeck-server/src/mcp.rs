@@ -34,6 +34,7 @@ use utoipa::OpenApi;
 use crate::db::tokens::Actor;
 use crate::db::{Db, blocks, categories, events, lists, projects, tasks};
 use crate::error::AppError;
+use crate::gcal::GoogleCalendar;
 use crate::openapi::ApiDoc;
 
 /// The largest request body `/mcp` accepts.
@@ -85,12 +86,15 @@ const INSTRUCTIONS: &str = "Taskdeck holds one person's to-do list. Tasks live i
     HH:MM, `minutes`), may belong to a task or stand alone with a title such as \"Focus\", and may \
     repeat (\"3 hours every weekday until it's done\" is one repeating block on the task). Blocks of \
     high-priority tasks are protected time unless `protected` says otherwise. To plan a day, read \
-    get_agenda first, then place blocks around what's there. Ask before deleting a task or a block.";
+    get_agenda first, then place blocks around what's there: with Google Calendar connected it \
+    includes the person's calendar events, and a block that overlaps a busy event lists it in \
+    `clashes`; move such a block to free time. Ask before deleting a task or a block.";
 
 /// The MCP server: the tools, and the database they act on.
 #[derive(Clone)]
 pub struct TaskdeckMcp {
     db: Arc<Db>,
+    calendar: Option<Arc<GoogleCalendar>>,
     tools: Arc<Vec<Tool>>,
     instructions: Arc<str>,
 }
@@ -105,9 +109,16 @@ impl TaskdeckMcp {
         };
         Self {
             db,
+            calendar: None,
             tools: Arc::new(embedded_tools()),
             instructions: instructions.into(),
         }
+    }
+
+    /// Adds the person's Google Calendar events to `get_agenda`, if `calendar` is set.
+    #[must_use]
+    pub fn with_calendar(self, calendar: Option<Arc<GoogleCalendar>>) -> Self {
+        Self { calendar, ..self }
     }
 
     /// The HTTP service to mount at `/mcp`. Every request must already be
@@ -173,11 +184,6 @@ impl TaskdeckMcp {
             "list_lists" => json(db.read(lists::all)),
             "list_projects" => json(db.read(projects::all)),
             "list_categories" => json(db.read(categories::all)),
-            "get_agenda" => {
-                let query = parse::<AgendaQuery>(args)?;
-                let today = db.today();
-                json(db.read(|c| blocks::agenda(c, &query, today)))
-            }
             "list_blocks" => json(db.read(|c| blocks::list(c, &parse::<BlockQuery>(args)?))),
             "create_block" => {
                 let input = parse::<NewBlock>(args)?;
@@ -271,18 +277,19 @@ impl ServerHandler for TaskdeckMcp {
         self.tools.iter().find(|tool| tool.name == name).cloned()
     }
 
-    fn call_tool(
+    // Tools touch SQLite, which is synchronous; only the agenda may wait on
+    // Google Calendar.
+    async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
-        // Tools only touch SQLite, which is synchronous, so there is nothing to await.
-        std::future::ready(self.handle_call(request, &context))
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.handle_call(request, &context).await
     }
 }
 
 impl TaskdeckMcp {
-    fn handle_call(
+    async fn handle_call(
         &self,
         request: CallToolRequestParams,
         context: &RequestContext<RoleServer>,
@@ -300,7 +307,15 @@ impl TaskdeckMcp {
             ));
         }
         let args = request.arguments.unwrap_or_default();
-        let result = match self.call(&actor, &request.name, args) {
+        let outcome = if request.name == "get_agenda" {
+            match parse::<AgendaQuery>(args) {
+                Ok(query) => json(crate::gcal::agenda(&self.db, self.calendar.as_ref(), &query).await),
+                Err(e) => Err(e),
+            }
+        } else {
+            self.call(&actor, &request.name, args)
+        };
+        let result = match outcome {
             Ok(value) => {
                 let text = serde_json::to_string(&value).expect("JSON always serializes");
                 CallToolResult::success(vec![ContentBlock::text(text)])

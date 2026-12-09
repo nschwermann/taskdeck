@@ -734,13 +734,123 @@ pub struct CallbackQuery {
     error: Option<String>,
 }
 
-/// `GET /oauth/google/callback`: Google signed the person in (or didn't).
+/// A Google Calendar connection in progress, carried sealed in Google's
+/// `state` under its own purpose, so the one redirect URI serves both flows.
+#[derive(Debug, Serialize, Deserialize)]
+struct CalendarConnect {
+    /// Derives the PKCE verifier used with Google.
+    nonce: String,
+}
+
+impl OAuth {
+    /// Where to send the person to connect Google Calendar: Google's consent
+    /// screen for the calendar scopes, coming back to the usual callback.
+    pub fn calendar_connect_url(&self) -> String {
+        let nonce = random_secret("");
+        let challenge = pkce_challenge(&self.google_verifier(&nonce));
+        crate::gcal::google::authorize_url(
+            &self.config.google_client_id,
+            &self.google_redirect_uri(),
+            &self.seal("calendar", CalendarConnect { nonce }, SIGN_IN_TTL_SECS),
+            &challenge,
+        )
+    }
+}
+
+/// The rest of `GET /oauth/google/callback` when it finishes connecting
+/// Google Calendar: exchange the code, check the account is an allowed one,
+/// and hand the tokens to the calendar.
+async fn calendar_callback(
+    app: &AppState,
+    oauth: &OAuth,
+    connect: CalendarConnect,
+    query: CallbackQuery,
+) -> Response {
+    const HEADING: &str = "Couldn't connect Google Calendar";
+    let Some(calendar) = app.calendar.clone() else {
+        return pages::calendar(
+            StatusCode::NOT_FOUND,
+            HEADING,
+            "Google Calendar isn't set up on this server.",
+        );
+    };
+    let Some(code) = query.code.filter(|_| query.error.is_none()) else {
+        return pages::calendar(StatusCode::BAD_REQUEST, HEADING, "Connecting was cancelled.");
+    };
+    let google = calendar.google();
+    let verifier = oauth.google_verifier(&connect.nonce);
+    let redirect = oauth.google_redirect_uri();
+    let exchanged = tokio::task::spawn_blocking(move || google.exchange(&code, &verifier, &redirect)).await;
+    let grant = match exchanged {
+        Ok(Ok(grant)) => grant,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "Google calendar code exchange failed");
+            return pages::calendar(
+                StatusCode::BAD_GATEWAY,
+                HEADING,
+                "Google didn't accept the connection. Try again.",
+            );
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "Google calendar code exchange failed");
+            return pages::calendar(
+                StatusCode::BAD_GATEWAY,
+                HEADING,
+                "Google didn't accept the connection. Try again.",
+            );
+        }
+    };
+    let now = jiff::Timestamp::now().as_second();
+    let email = grant
+        .id_token
+        .as_deref()
+        .ok_or_else(|| "Google's answer has no id_token".to_owned())
+        .and_then(|token| google::verified_email(token, &oauth.config.google_client_id, now));
+    let email = match email {
+        Ok(email) => email,
+        Err(message) => {
+            tracing::warn!(%message, "Google ID token rejected while connecting a calendar");
+            return pages::calendar(
+                StatusCode::BAD_GATEWAY,
+                HEADING,
+                "Google's answer couldn't be checked. Try again.",
+            );
+        }
+    };
+    if !oauth.config.allowed_emails.contains(&email) {
+        tracing::warn!(%email, "a Google account that isn't allowed tried to connect its calendar");
+        return pages::calendar(
+            StatusCode::FORBIDDEN,
+            HEADING,
+            "That Google account can't use this server.",
+        );
+    }
+    match calendar.connected(email, grant).await {
+        Ok(()) => pages::calendar(
+            StatusCode::OK,
+            "Google Calendar connected",
+            "Taskdeck can now show your events and write time blocks to its own \"Taskdeck\" calendar. \
+             You can close this tab.",
+        ),
+        Err(e) => pages::calendar(StatusCode::BAD_GATEWAY, HEADING, &e.to_string()),
+    }
+}
+
+/// `GET /oauth/google/callback`: Google signed the person in (or didn't), or
+/// finished connecting their calendar.
 pub async fn google_callback(
     State(app): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
     let oauth = oauth(&app);
+    if let Some(connect) = query
+        .state
+        .as_deref()
+        .and_then(|state| oauth.open::<CalendarConnect>("calendar", state))
+    {
+        return calendar_callback(&app, oauth, connect, query).await;
+    }
     let Some(sign_in) = query
         .state
         .as_deref()

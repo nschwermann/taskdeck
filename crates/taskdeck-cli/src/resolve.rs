@@ -6,7 +6,7 @@
 //! random. The CLI therefore shows the **last 8 characters** as the short id,
 //! and accepts any unambiguous start *or* end of an id.
 
-use taskdeck_core::api::{Block, Category, List, Project, Task};
+use taskdeck_core::api::{Block, CalendarInfo, Category, List, Project, Task};
 
 use crate::error::CliError;
 
@@ -32,6 +32,27 @@ pub fn is_full_id(input: &str) -> bool {
 /// Finds the one task whose id equals, starts with or ends with `input`.
 pub fn task<'a>(tasks: &'a [Task], input: &str) -> Result<&'a Task, CliError> {
     by_id(tasks, input, "task", |t| &t.id, |t| t.title.clone())
+}
+
+/// Finds a Google calendar by its id or its name (ignoring case).
+pub fn calendar<'a>(calendars: &'a [CalendarInfo], input: &str) -> Result<&'a CalendarInfo, CliError> {
+    let wanted = input.trim();
+    if let Some(exact) = calendars.iter().find(|c| c.id == wanted) {
+        return Ok(exact);
+    }
+    let named: Vec<&CalendarInfo> = calendars
+        .iter()
+        .filter(|c| c.name.eq_ignore_ascii_case(wanted))
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(one),
+        [] => Err(CliError::Usage(format!(
+            "no calendar is called `{wanted}`; see `taskdeck calendar ls`"
+        ))),
+        _ => Err(CliError::Usage(format!(
+            "several calendars are called `{wanted}`; use the id from `taskdeck calendar ls`"
+        ))),
+    }
 }
 
 /// Finds the one time block whose id equals, starts with or ends with `input`.

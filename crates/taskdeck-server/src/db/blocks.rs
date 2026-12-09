@@ -152,9 +152,9 @@ fn days(block: &Block, from: Date, to: Date) -> Vec<Date> {
     }
 }
 
-/// The plan for `query`'s days: each block occurrence, what's due, and,
-/// when the range includes `today`, what's overdue.
-pub fn agenda(conn: &Connection, query: &AgendaQuery, today: Date) -> AppResult<Agenda> {
+/// The days `query` asks for: `from` (default `today`) to `to` (default
+/// `from`), at most [`MAX_AGENDA_DAYS`] apart.
+pub fn agenda_range(query: &AgendaQuery, today: Date) -> AppResult<(Date, Date)> {
     let from = query.from.as_ref().map_or(today, DueDate::date);
     let to = query.to.as_ref().map_or(from, DueDate::date);
     if to < from {
@@ -166,6 +166,14 @@ pub fn agenda(conn: &Connection, query: &AgendaQuery, today: Date) -> AppResult<
             ValidationError::new("to", format!("at most {MAX_AGENDA_DAYS} days after `from`")).into(),
         );
     }
+    Ok((from, to))
+}
+
+/// The plan for `query`'s days: each block occurrence, what's due, and,
+/// when the range includes `today`, what's overdue. Calendar events are
+/// added by the caller (see [`crate::gcal`]).
+pub fn agenda(conn: &Connection, query: &AgendaQuery, today: Date) -> AppResult<Agenda> {
+    let (from, to) = agenda_range(query, today)?;
 
     let mut blocks = Vec::new();
     for row in live(conn, None)? {
@@ -188,6 +196,7 @@ pub fn agenda(conn: &Connection, query: &AgendaQuery, today: Date) -> AppResult<
                 done: row.task_done,
                 is_protected: block.is_protected,
                 repeats: block.recurrence.is_some(),
+                clashes: Vec::new(),
             });
         }
     }
@@ -207,7 +216,48 @@ pub fn agenda(conn: &Connection, query: &AgendaQuery, today: Date) -> AppResult<
         blocks,
         due,
         overdue: if includes_today { overdue } else { Vec::new() },
+        events: Vec::new(),
+        calendar_error: None,
     })
+}
+
+/// A block as it is written to Google Calendar.
+#[derive(Debug, Clone)]
+pub struct CalendarBlock {
+    /// The block, deleted or not.
+    pub block: Block,
+    /// Its task's title, if it has a live task.
+    pub task_title: Option<String>,
+    /// The Google event it was written as, if any.
+    pub event_id: Option<String>,
+    /// A hash of what was written.
+    pub hash: Option<String>,
+}
+
+/// Every live block, and every deleted one still written to Google.
+pub fn for_calendar(conn: &Connection) -> AppResult<Vec<CalendarBlock>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS}, b.gcal_event_id, b.gcal_hash {FROM}
+         WHERE b.deleted_at IS NULL OR b.gcal_event_id IS NOT NULL
+         ORDER BY b.date, b.start, b.id"
+    ))?;
+    rows::collect(stmt.query([])?, |row| {
+        let joined = from_row(row)?;
+        Ok(CalendarBlock {
+            block: joined.block,
+            task_title: joined.task_title,
+            event_id: col(row, "gcal_event_id")?,
+            hash: col(row, "gcal_hash")?,
+        })
+    })
+}
+
+/// The last day `block` happens on, or `None` if it repeats with no end.
+pub fn last_day(block: &Block) -> Option<Date> {
+    match &block.recurrence {
+        None => Some(block.date.date()),
+        Some(rule) => rule.until().map(DueDate::date),
+    }
 }
 
 /// `HH:MM` `minutes` after `start`, or `24:00` at midnight.

@@ -14,6 +14,7 @@
 //! `&Connection` or a `&Writer`, so they compose inside one transaction.
 
 pub mod blocks;
+pub mod calendar;
 pub mod categories;
 pub mod changes;
 pub mod events;
@@ -25,7 +26,7 @@ pub mod tasks;
 pub mod tokens;
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -41,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0002_oauth.sql"),
     include_str!("../../migrations/0003_recurrence_blocks.sql"),
     include_str!("../../migrations/0004_remind_before.sql"),
+    include_str!("../../migrations/0005_google_calendar.sql"),
 ];
 
 /// The schema version this build migrates databases to.
@@ -55,6 +57,9 @@ pub struct Db {
     /// The person's time zone: what "today" means for repeating tasks, and
     /// the zone a moved reminder keeps its clock time in.
     zone: TimeZone,
+    /// Told after every committed write that changed something (bumped the
+    /// change counter); see [`Db::on_change`].
+    changed: OnceLock<Arc<tokio::sync::Notify>>,
 }
 
 impl Db {
@@ -74,9 +79,17 @@ impl Db {
         let db = Self {
             conn: Mutex::new(conn),
             zone: TimeZone::UTC,
+            changed: OnceLock::new(),
         };
         db.ensure_a_list()?;
         Ok(db)
+    }
+
+    /// Wakes `notify` after every committed write that changed data, from
+    /// any caller: the API, MCP tools or the curator. Set once; later calls
+    /// are ignored.
+    pub fn on_change(&self, notify: Arc<tokio::sync::Notify>) {
+        let _ = self.changed.set(notify);
     }
 
     /// Uses `zone` (rather than UTC) for "today" and for moving reminders.
@@ -157,7 +170,11 @@ impl Db {
             zone: &self.zone,
         };
         let value = f(&mut writer)?;
+        let changed = writer.rev.is_some();
         writer.tx.commit()?;
+        if changed && let Some(notify) = self.changed.get() {
+            notify.notify_one();
+        }
         Ok(value)
     }
 

@@ -517,7 +517,7 @@
   },
   {
     "name": "get_agenda",
-    "description": "The plan for one or more days: every time block on them (repeating ones expanded), the open tasks due, and, when the days include today, the open tasks overdue from before them. Defaults to today in the server's time zone.",
+    "description": "The plan for one or more days: every time block on them (repeating ones expanded), the open tasks due, and, when the days include today, the open tasks overdue from before them. Defaults to today in the server's time zone. With Google Calendar connected it also has the person's events, and each block lists the busy events that overlap it (`clashes`); if Google can't be read, `calendar_error` says why and `events` is empty.",
     "inputSchema": {
       "properties": {
         "from": {

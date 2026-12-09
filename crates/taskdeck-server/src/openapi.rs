@@ -48,6 +48,22 @@ pub struct Invalid(#[allow(dead_code)] Problem);
 )]
 pub struct Unauthorized(#[allow(dead_code)] Problem);
 
+/// 403: the token may not do this.
+#[derive(ToResponse)]
+#[response(
+    description = "This token may not do that",
+    content_type = "application/problem+json"
+)]
+pub struct Forbidden(#[allow(dead_code)] Problem);
+
+/// 502: Google failed or refused.
+#[derive(ToResponse)]
+#[response(
+    description = "Google failed or refused",
+    content_type = "application/problem+json"
+)]
+pub struct BadGateway(#[allow(dead_code)] Problem);
+
 /// The Taskdeck API document.
 #[derive(OpenApi)]
 #[openapi(
@@ -71,9 +87,14 @@ pub struct Unauthorized(#[allow(dead_code)] Problem);
         http::categories::update, http::categories::delete,
         http::blocks::all, http::blocks::get, http::blocks::create, http::blocks::update,
         http::blocks::delete, http::blocks::skip, http::blocks::agenda,
+        http::calendar::status, http::calendar::connect, http::calendar::disconnect,
+        http::calendar::calendars, http::calendar::set_read, http::calendar::events,
         http::changes::since,
     ),
-    components(schemas(Problem, StatusFilter, DueDate), responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized)),
+    components(
+        schemas(Problem, StatusFilter, DueDate),
+        responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized, Forbidden, BadGateway),
+    ),
     modifiers(&SecurityAddon, &OptionalBodies),
     security(("bearer" = [])),
     tags(
@@ -82,6 +103,7 @@ pub struct Unauthorized(#[allow(dead_code)] Problem);
         (name = "projects", description = "Projects a task can belong to"),
         (name = "categories", description = "Categories a task can belong to"),
         (name = "blocks", description = "Time blocks, and the agenda of a day"),
+        (name = "calendar", description = "Google Calendar: the person's events, and blocks written to it"),
         (name = "sync", description = "Keeping a local copy up to date"),
         (name = "meta", description = "Server status"),
     ),
@@ -108,9 +130,15 @@ impl Modify for SecurityAddon {
             if !path.starts_with("/v1/") {
                 continue;
             }
-            for operation in [&mut item.get, &mut item.post, &mut item.patch, &mut item.delete]
-                .into_iter()
-                .flatten()
+            for operation in [
+                &mut item.get,
+                &mut item.post,
+                &mut item.put,
+                &mut item.patch,
+                &mut item.delete,
+            ]
+            .into_iter()
+            .flatten()
             {
                 operation.responses.responses.insert(
                     "401".to_owned(),

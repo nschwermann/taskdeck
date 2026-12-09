@@ -5,7 +5,9 @@
 
 use std::fmt::Write as _;
 
-use taskdeck_core::api::{Agenda, Block, Category, List, Project, Task, TaskStatus};
+use taskdeck_core::api::{
+    Agenda, Block, CalendarInfo, CalendarStatus, Category, List, Project, Task, TaskStatus,
+};
 use taskdeck_core::{DueDate, Slug};
 
 use crate::clock::Clock;
@@ -221,6 +223,9 @@ pub fn agenda(agenda: &Agenda) -> String {
             task.title
         );
     };
+    if let Some(error) = &agenda.calendar_error {
+        let _ = writeln!(out, "Calendar events are missing: {error}\n");
+    }
     if !agenda.overdue.is_empty() {
         out.push_str("Overdue\n");
         for task in &agenda.overdue {
@@ -234,32 +239,18 @@ pub fn agenda(agenda: &Agenda) -> String {
         let date = DueDate::from_date(day);
         let today = if date == agenda.today { "  (today)" } else { "" };
         let _ = writeln!(out, "{} {date}{today}", day.strftime("%a"));
-        let blocks: Vec<_> = agenda.blocks.iter().filter(|b| b.date == date).collect();
+        let timed = timeline(agenda, &date);
         let due: Vec<_> = agenda
             .due
             .iter()
             .filter(|t| t.due_date.as_ref() == Some(&date))
             .collect();
-        if blocks.is_empty() && due.is_empty() {
+        if timed.is_empty() && due.is_empty() {
             out.push_str("  Nothing planned.\n");
         }
-        for block in blocks {
-            let mut notes = Vec::new();
-            if block.is_protected {
-                notes.push("protected");
-            }
-            if block.repeats {
-                notes.push("repeats");
-            }
-            if block.done {
-                notes.push("done");
-            }
-            let notes = if notes.is_empty() {
-                String::new()
-            } else {
-                format!("  ({})", notes.join(", "))
-            };
-            let _ = writeln!(out, "  {}-{}  {}{notes}", block.start, block.end, block.title);
+        for line in timed {
+            out.push_str(&line);
+            out.push('\n');
         }
         if !due.is_empty() {
             out.push_str("  due\n");
@@ -275,6 +266,123 @@ pub fn agenda(agenda: &Agenda) -> String {
             }
             _ => break,
         }
+    }
+    out
+}
+
+/// One day's blocks and calendar events, by start time, all-day events first.
+fn timeline(agenda: &Agenda, date: &DueDate) -> Vec<String> {
+    let event_title = |id: &str| {
+        agenda
+            .events
+            .iter()
+            .find(|e| e.id == id)
+            .map_or_else(|| id.to_owned(), |e| e.title.clone())
+    };
+    let mut timed: Vec<(String, String)> = Vec::new();
+    for event in agenda.events.iter().filter(|e| {
+        if e.all_day {
+            e.start_date <= *date && *date <= e.end_date
+        } else {
+            e.start_date == *date
+        }
+    }) {
+        let free = if event.busy { "" } else { ", free" };
+        let line = match (&event.start_time, &event.end_time) {
+            (Some(start), Some(end)) => format!(
+                "  {start}-{end}  {}  [{}{free}]",
+                event.title, event.calendar_name
+            ),
+            _ => format!("  all day      {}  [{}{free}]", event.title, event.calendar_name),
+        };
+        let key = event
+            .start_time
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string);
+        timed.push((key, line));
+    }
+    for block in agenda.blocks.iter().filter(|b| b.date == *date) {
+        let mut notes = vec!["block".to_owned()];
+        if block.is_protected {
+            notes.push("protected".to_owned());
+        }
+        if block.repeats {
+            notes.push("repeats".to_owned());
+        }
+        if block.done {
+            notes.push("done".to_owned());
+        }
+        for clash in &block.clashes {
+            notes.push(format!("clashes with {}", event_title(clash)));
+        }
+        timed.push((
+            block.start.to_string(),
+            format!(
+                "  {}-{}  {}  ({})",
+                block.start,
+                block.end,
+                block.title,
+                notes.join(", ")
+            ),
+        ));
+    }
+    timed.sort_by(|a, b| a.0.cmp(&b.0));
+    timed.into_iter().map(|(_, line)| line).collect()
+}
+
+/// Whether Google Calendar is connected, and how syncing went.
+pub fn calendar_status(status: &CalendarStatus) -> String {
+    if !status.connected {
+        return "Google Calendar isn't connected. Run `taskdeck calendar connect`.\n".to_owned();
+    }
+    let mut out = format!(
+        "Google Calendar connected as {}\n",
+        status.email.as_deref().unwrap_or("?")
+    );
+    let _ = writeln!(
+        out,
+        "  reading   {} calendar{}",
+        status.read_calendar_ids.len(),
+        if status.read_calendar_ids.len() == 1 {
+            ""
+        } else {
+            "s"
+        }
+    );
+    match &status.last_sync_at {
+        Some(at) => {
+            let _ = writeln!(out, "  blocks    last written {at}");
+        }
+        None => out.push_str("  blocks    not written yet\n"),
+    }
+    if let Some(error) = &status.last_error {
+        if error == "reconnect needed" {
+            out.push_str(
+                "  problem   Google no longer accepts the connection: run `taskdeck calendar connect`\n",
+            );
+        } else {
+            let _ = writeln!(out, "  problem   {error}");
+        }
+    }
+    out
+}
+
+/// The person's Google calendars: `*` for read ones, and which one blocks go to.
+pub fn calendar_table(calendars: &[CalendarInfo]) -> String {
+    let mut out = String::new();
+    for calendar in calendars {
+        let mark = if calendar.read { "*" } else { " " };
+        let role = if calendar.taskdeck {
+            "  (time blocks are written here)"
+        } else if calendar.primary {
+            "  (primary)"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "{mark} {}{role}\n    {}", calendar.name, calendar.id);
+    }
+    if calendars.is_empty() {
+        out.push_str("No calendars.\n");
     }
     out
 }
@@ -475,5 +583,61 @@ mod tests {
             text.ends_with("  notes\n    About the wire fee.\n\n    Ask for Dana.\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_agenda_mixes_events_with_blocks_and_marks_clashes() {
+        use taskdeck_core::api::{AgendaBlock, CalendarEvent};
+        let day = DueDate::parse("2026-12-10").unwrap();
+        let time = |t: &str| DueTime::parse(t).unwrap();
+        let event = |id: &str, title: &str, start: Option<&str>, end: Option<&str>| CalendarEvent {
+            id: id.into(),
+            calendar_id: "me".into(),
+            calendar_name: "Me".into(),
+            color: None,
+            title: title.into(),
+            all_day: start.is_none(),
+            start_date: day.clone(),
+            start_time: start.map(time),
+            end_date: day.clone(),
+            end_time: end.map(time),
+            busy: true,
+            html_link: None,
+        };
+        let agenda = Agenda {
+            from: day.clone(),
+            to: day.clone(),
+            today: day.clone(),
+            blocks: vec![AgendaBlock {
+                block_id: "b".into(),
+                date: day.clone(),
+                start: time("09:00"),
+                end: "11:00".into(),
+                minutes: 120,
+                title: "Focus".into(),
+                task_id: None,
+                priority: 0,
+                done: false,
+                is_protected: false,
+                repeats: false,
+                clashes: vec!["standup".into()],
+            }],
+            due: Vec::new(),
+            overdue: Vec::new(),
+            events: vec![
+                event("holiday", "Holiday", None, None),
+                event("standup", "Standup", Some("10:00"), Some("10:15")),
+            ],
+            calendar_error: None,
+        };
+        assert_eq!(
+            agenda_text(&agenda),
+            "Thu 2026-12-10  (today)\n  all day      Holiday  [Me]\n  \
+             09:00-11:00  Focus  (block, clashes with Standup)\n  10:00-10:15  Standup  [Me]\n"
+        );
+    }
+
+    fn agenda_text(value: &Agenda) -> String {
+        agenda(value)
     }
 }

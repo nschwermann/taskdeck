@@ -109,6 +109,12 @@ pub fn error(status: StatusCode, message: &str) -> Response {
     page(status, "Can't sign in", &body)
 }
 
+/// Says how connecting Google Calendar went.
+pub fn calendar(status: StatusCode, heading: &str, message: &str) -> Response {
+    let body = format!("<h1>{}</h1><p>{}</p>", escape(heading), escape(message));
+    page(status, heading, &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

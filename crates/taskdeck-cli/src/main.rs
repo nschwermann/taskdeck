@@ -20,7 +20,7 @@ use serde::Serialize;
 use taskdeck_core::DueDate;
 use taskdeck_core::api::{Block, BlockQuery, MoveTask, StatusFilter, Task, TaskQuery, TaskStatus};
 
-use crate::args::{AddArgs, AgendaArgs, BlockCommand, Cli, Command, EditArgs, LsArgs};
+use crate::args::{AddArgs, AgendaArgs, BlockCommand, CalendarCommand, Cli, Command, EditArgs, LsArgs};
 use crate::client::Client;
 use crate::clock::{Clock, DueFilter};
 use crate::config::Config;
@@ -89,6 +89,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Block(command) => app.block(command),
         Command::Agenda(args) => app.agenda(&args),
+        Command::Calendar(command) => app.calendar(command),
     }
 }
 
@@ -283,6 +284,57 @@ impl App {
             .ok_or_else(|| CliError::Usage("--days goes past the last date there is".into()))?;
         let agenda = self.client.agenda(&from, &to)?;
         self.output(&agenda, || format::agenda(&agenda))
+    }
+
+    fn calendar(&self, command: CalendarCommand) -> Result<(), CliError> {
+        match command {
+            CalendarCommand::Connect => {
+                let connect = self.client.calendar_connect()?;
+                if self.json {
+                    return print_json(&connect);
+                }
+                eprintln!("Open this in a browser to connect Google Calendar (it's good for ten minutes):");
+                print(&format!("{}\n", connect.url))?;
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = std::process::Command::new("open").arg(&connect.url).status();
+                }
+                eprintln!("Then check with `taskdeck calendar status`.");
+                Ok(())
+            }
+            CalendarCommand::Status => {
+                let status = self.client.calendar_status()?;
+                self.output(&status, || format::calendar_status(&status))
+            }
+            CalendarCommand::Ls => {
+                let calendars = self.client.calendars()?;
+                self.output(&calendars, || format::calendar_table(&calendars))
+            }
+            CalendarCommand::Read { calendars, off } => {
+                let all = self.client.calendars()?;
+                let mut read: Vec<String> = all.iter().filter(|c| c.read).map(|c| c.id.clone()).collect();
+                for input in &calendars {
+                    let id = resolve::calendar(&all, input)?.id.clone();
+                    if off {
+                        read.retain(|r| *r != id);
+                    } else if !read.contains(&id) {
+                        read.push(id);
+                    }
+                }
+                let status = self.client.set_read_calendars(read)?;
+                self.output(&status, || format::calendar_status(&status))
+            }
+            CalendarCommand::Disconnect => {
+                self.client.calendar_disconnect()?;
+                if self.json {
+                    print_json(&serde_json::json!({ "connected": false }))
+                } else {
+                    print(
+                        "Disconnected Google Calendar. The \"Taskdeck\" calendar is still in Google Calendar.\n",
+                    )
+                }
+            }
+        }
     }
 
     /// Finds a block from a full id, or from a short or partial one.

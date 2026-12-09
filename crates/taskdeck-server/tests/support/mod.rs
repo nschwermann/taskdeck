@@ -35,6 +35,11 @@ impl TestApp {
         Self::with_db(Db::open_in_memory().unwrap().with_time_zone(zone), |state| state)
     }
 
+    /// Like [`TestApp::with`], in the time zone `zone`.
+    pub fn with_zone(zone: jiff::tz::TimeZone, configure: impl FnOnce(AppState) -> AppState) -> Self {
+        Self::with_db(Db::open_in_memory().unwrap().with_time_zone(zone), configure)
+    }
+
     fn with_db(db: Db, configure: impl FnOnce(AppState) -> AppState) -> Self {
         let state = configure(AppState::new(db));
         let (_, token) = state
