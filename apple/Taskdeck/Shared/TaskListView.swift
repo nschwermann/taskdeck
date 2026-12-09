@@ -13,8 +13,8 @@ struct TaskListView: View {
     var body: some View {
         let sections = store.sections(for: view, showCompleted: showCompleted)
         List(selection: $selection) {
-            QuickAddField(text: $quickAdd, focused: $quickAddFocused, prompt: prompt) { text in
-                Task { await store.quickAdd(text, listID: targetList, defaultDue: view.defaultDue(today: DueDate(.now))) }
+            QuickAddField(store: store, text: $quickAdd, focused: $quickAddFocused, prompt: prompt, list: targetList) { text, listID in
+                Task { await store.quickAdd(text, listID: listID, defaultDue: view.defaultDue(today: DueDate(.now))) }
             }
             ForEach(sections) { section in
                 Section {
@@ -92,9 +92,9 @@ struct TaskListView: View {
 
     private var prompt: String {
         switch view {
-        case .today, .week: "Add a task due today… (@fri, !2, #proj/x)"
-        case .tomorrow: "Add a task due tomorrow… (@fri, !2, #proj/x)"
-        default: "Add a task… (@fri, @09:30, !2, #proj/x, #tag)"
+        case .today, .week: "Add a task due today… (fri at 3pm, every mon, !2)"
+        case .tomorrow: "Add a task due tomorrow… (at 3pm, !2, #tag)"
+        default: "Add a task… (tomorrow at 3pm, every mon, !2, #tag)"
         }
     }
 
@@ -143,37 +143,6 @@ struct TaskListView: View {
         edited.dueDate = date
         if date == nil { edited.dueTime = nil }
         Task { await store.save(edited) }
-    }
-}
-
-/// A one-line field that adds a task on Return, with a button to say it instead.
-struct QuickAddField: View {
-    @Binding var text: String
-    var focused: FocusState<Bool>.Binding
-    let prompt: String
-    let submit: (String) -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "plus.circle.fill").foregroundStyle(.tint).imageScale(.large)
-            TextField(prompt, text: $text)
-                .textFieldStyle(.plain)
-                .focused(focused)
-                .onSubmit {
-                    let line = text.trimmingCharacters(in: .whitespaces)
-                    guard !line.isEmpty else { return }
-                    submit(line)
-                    text = ""
-                    focused.wrappedValue = true
-                }
-            Button { DictationRequest.shared.request() } label: {
-                Label("Dictate a Task", systemImage: "mic")
-                    .labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help("Dictate a task")
-        }
-        .padding(.vertical, 4)
     }
 }
 

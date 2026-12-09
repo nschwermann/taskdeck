@@ -65,6 +65,18 @@ import Testing
         #expect(dated?.dueDate == DueDate(now))
     }
 
+    @Test func quickAddSendsARepeatAndThePickedList() async {
+        let store = TaskdeckStore(remote: FakeRemote(), persistence: MemoryPersistence(snapshot([])), followUpSyncs: [])
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let added = await store.quickAdd("Water plants every sunday at 9am", listID: "home", defaultDue: DueDate(now), now: now)
+        #expect(added?.title == "Water plants")
+        #expect(added?.recurrence == "every week on sun")
+        #expect(added?.dueTime == DueTime("09:00"))
+        #expect(added?.listID == "home")
+        // The rule's first Sunday, not the view's default day.
+        #expect(added.map { RepeatRule.weekday(of: $0.dueDate!) } == 6)
+    }
+
     @Test func completingARepeatingTaskMovesItOnAndSendsTheOccurrence() async {
         let today = DueDate(.now)
         var trash = task("trash", due: today.description)

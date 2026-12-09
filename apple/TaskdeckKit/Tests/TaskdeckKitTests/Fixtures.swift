@@ -59,7 +59,8 @@ actor FakeRemote: TaskdeckRemote {
         try checkFailure()
         calls.append("create \(draft.title)")
         let task = TaskItem(id: "new-\(tasks.count)", listID: draft.listID ?? "inbox", title: draft.title,
-                            dueDate: draft.dueDate, priority: draft.priority, projectID: draft.projectID, tags: draft.tags)
+                            dueDate: draft.dueDate, dueTime: draft.dueTime, priority: draft.priority, projectID: draft.projectID,
+                            tags: draft.tags, recurrence: draft.recurrence)
         tasks[task.id] = task
         return task
     }

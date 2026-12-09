@@ -14,8 +14,8 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let store = model.store {
-                QuickAddField(text: $text, focused: $focused, prompt: "Add a task… (@today, !2)") { line in
-                    Task { await store.quickAdd(line, listID: nil) }
+                QuickAddField(store: store, text: $text, focused: $focused, prompt: "Add a task… (tomorrow at 3pm, !2)") { line, listID in
+                    Task { await store.quickAdd(line, listID: listID) }
                 }
                 .padding(8)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))

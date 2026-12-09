@@ -218,6 +218,136 @@ import Testing
     }
 }
 
+@Suite struct NaturalQuickAddTests {
+    let today = day("2026-12-08") // a Tuesday
+
+    private func parse(_ text: String) -> QuickAdd { QuickAdd(text, today: today, calendar: utc) }
+
+    @Test func datesInPlainWords() {
+        #expect(parse("Pay rent tomorrow").dueDate == day("2026-12-09"))
+        #expect(parse("Pay rent Today").title == "Pay rent")
+        #expect(parse("Book flights next fri").dueDate == day("2026-12-11"))
+        #expect(parse("Wrap gifts dec 24").dueDate == day("2026-12-24"))
+        #expect(parse("Wrap gifts December 24th").dueDate == day("2026-12-24"))
+        #expect(parse("Wrap gifts 24 dec").title == "Wrap gifts")
+        // A date already past this year means next year's.
+        #expect(parse("Taxes apr 15").dueDate == day("2027-04-15"))
+        #expect(parse("Call back in 3 days").dueDate == day("2026-12-11"))
+        #expect(parse("Renew in 2 weeks").dueDate == day("2026-12-22"))
+        #expect(parse("Review in a month").dueDate == day("2027-01-08"))
+        let led = parse("Send report due by fri")
+        #expect(led.title == "Send report" && led.dueDate == day("2026-12-11"))
+    }
+
+    @Test func timesInPlainWords() {
+        let atTime = parse("Dentist at 3pm")
+        #expect(atTime.title == "Dentist" && atTime.dueTime == DueTime("15:00") && atTime.dueDate == today)
+        #expect(parse("Standup at 9:30am").dueTime == DueTime("09:30"))
+        #expect(parse("Lunch at noon").dueTime == DueTime("12:00"))
+        #expect(parse("Call at 3 pm").dueTime == DueTime("15:00"))
+        #expect(parse("Deploy at 15:00").dueTime == DueTime("15:00"))
+        #expect(parse("Midnight thing at 12am").dueTime == DueTime("00:00"))
+        let both = parse("Call mom friday 3pm")
+        #expect(both.title == "Call mom" && both.dueDate == day("2026-12-11") && both.dueTime == DueTime("15:00"))
+        let tomorrow = parse("Pay rent tomorrow at 9am !2")
+        #expect(tomorrow.title == "Pay rent" && tomorrow.dueDate == day("2026-12-09") && tomorrow.dueTime == DueTime("09:00"))
+    }
+
+    @Test func repeatsUseTheServersSpellingAndStartOnTheirFirstDay() {
+        let cases: [(String, String, String)] = [
+            ("Water the plants every sunday", "every week on sun", "2026-12-13"),
+            ("Stretch every day", "every day", "2026-12-08"),
+            ("Standup every weekday", "every weekday", "2026-12-08"),
+            ("Gym every mon and wed", "every week on mon,wed", "2026-12-09"),
+            ("Trash every 2 weeks on thu", "every 2 weeks on thu", "2026-12-10"),
+            ("Rent every month on the 10th", "every month on day 10", "2026-12-10"),
+            ("Invoice every month on the 1st", "every month on day 1", "2027-01-01"),
+            ("Anniversary every year on dec 10", "every year on dec 10", "2026-12-10"),
+            ("Book club every month on last fri", "every month on last fri", "2026-12-25"),
+            ("Review every other week", "every 2 weeks", "2026-12-08"),
+        ]
+        for (text, rule, first) in cases {
+            let parsed = parse(text)
+            #expect(parsed.recurrence == rule, "\(text)")
+            #expect(parsed.dueDate == day(first), "\(text)")
+            #expect(!parsed.title.lowercased().contains("every"), "\(text)")
+        }
+    }
+
+    @Test func aNamedDateWinsOverTheRulesFirstDay() {
+        let parsed = parse("Water plants every sunday dec 20 at 9am")
+        #expect(parsed.recurrence == "every week on sun")
+        #expect(parsed.dueDate == day("2026-12-20") && parsed.dueTime == DueTime("09:00"))
+        #expect(parsed.title == "Water plants")
+    }
+
+    @Test func titleWordsThatOnlyLookLikeDatesStay() {
+        #expect(parse("Call Monday Properties").title == "Call Monday Properties")
+        #expect(parse("Call Monday Properties").dueDate == nil)
+        #expect(parse("Read 1:1 notes").title == "Read 1:1 notes")
+        #expect(parse("Buy 3 apples").title == "Buy 3 apples")
+        #expect(parse("Plan for every team and project").recurrence == nil)
+        #expect(parse("Email each client").title == "Email each client")
+        #expect(parse("Prep for Sundays").dueDate == nil)
+        #expect(parse("Watch the 3pm game").dueTime == nil)
+        // A weekday after "on" counts wherever it is.
+        let led = parse("Meet on monday about the lease")
+        #expect(led.title == "Meet about the lease" && led.dueDate == day("2026-12-14"))
+        // At the end of the line, a bare weekday counts.
+        #expect(parse("Call Properties monday").dueDate == day("2026-12-14"))
+        // Only the first date counts; the second stays in the title.
+        let twice = parse("Move tomorrow to friday")
+        #expect(twice.dueDate == day("2026-12-09") && twice.title == "Move to friday")
+        // A trailing "and" isn't part of the rule.
+        let trailing = parse("every sunday and wednesday stretch")
+        #expect(trailing.recurrence == "every week on wed,sun")
+        let notAnd = parse("Water every sunday and feed the cat")
+        #expect(notAnd.recurrence == "every week on sun" && notAnd.title == "Water and feed the cat")
+    }
+
+    @Test func phrasesMarkWhatWasRecognised() {
+        let text = "Water the plants every sunday #home !2"
+        let parsed = parse(text)
+        let pieces = parsed.phrases.map { (String(text[$0.range]), $0.kind) }
+        #expect(pieces.map(\.0) == ["every sunday", "#home", "!2"])
+        #expect(pieces.map(\.1) == [.recurrence, .tag, .priority])
+        #expect(parsed.text(text, removing: [.date, .time, .recurrence]) == "Water the plants #home !2")
+        let led = "Dentist tomorrow at 3pm"
+        #expect(parse(led).phrases.map { String(led[$0.range]) } == ["tomorrow", "at 3pm"])
+    }
+}
+
+@Suite struct RepeatRuleTests {
+    struct Vectors: Decodable {
+        struct Parse: Decodable {
+            var input: String
+            var canonical: String?
+        }
+        var parse: [Parse]
+    }
+
+    /// The same cases the server's tests use.
+    @Test func readsRulesTheWayTheServerDoes() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        url.append(path: "api/recurrence-vectors.json")
+        let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+        #expect(vectors.parse.count > 20)
+        for vector in vectors.parse {
+            #expect(RepeatRule(vector.input)?.description == vector.canonical, "\(vector.input)")
+        }
+    }
+
+    @Test func firstOccurrences() {
+        let wednesday = day("2026-12-09")
+        #expect(RepeatRule("every week on wed")!.firstOccurrence(onOrAfter: wednesday) == wednesday)
+        #expect(RepeatRule("every weekday")!.firstOccurrence(onOrAfter: day("2026-12-12")) == day("2026-12-14"))
+        #expect(RepeatRule("every month on day 31")!.firstOccurrence(onOrAfter: day("2027-02-01")) == day("2027-02-28"))
+        #expect(RepeatRule("every month on 2nd tue")!.firstOccurrence(onOrAfter: wednesday) == day("2027-01-12"))
+        #expect(RepeatRule("every year on feb 29")!.firstOccurrence(onOrAfter: wednesday) == day("2027-02-28"))
+    }
+}
+
 @Suite struct ReminderPlanTests {
     @Test func plansFutureOpenRemindersSoonestFirst() {
         let now = Date(timeIntervalSince1970: 1_000_000)
