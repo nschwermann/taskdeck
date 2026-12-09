@@ -25,6 +25,7 @@ struct TaskEdit: Equatable {
         if new.categoryID != old.categoryID { patch.categoryId = Self.field(new.categoryID) }
         if new.projectID != old.projectID { patch.projectId = Self.field(new.projectID) }
         if new.tags != old.tags { patch.tags = new.tags }
+        if new.recurrence != old.recurrence { patch.recurrence = Self.field(new.recurrence) }
         self.patch = patch
         self.listID = new.listID != old.listID ? new.listID : nil
         self.isDone = new.isDone != old.isDone ? new.isDone : nil

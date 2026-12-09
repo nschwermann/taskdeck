@@ -151,6 +151,36 @@ import Testing
         #expect(edit.patch.dueTime == nil)
     }
 
+    @Test func repeatRuleChangesAreSentAndClearedWithNull() throws {
+        let old = task("a", due: "2026-12-10")
+        var new = old
+        new.recurrence = "every thursday"
+        #expect(TaskEdit(from: old, to: new).patch.recurrence == .set("every thursday"))
+        #expect(TaskEdit(from: new, to: old).patch.recurrence == .clear)
+        let json = try #require(String(data: JSONEncoder().encode(TaskPatchBody(recurrence: .clear)), encoding: .utf8))
+        #expect(json == #"{"recurrence":null}"#)
+    }
+
+    @Test func repeatPresetsUseTheServersSpellingForTheDueDay() {
+        // Thursday, December 10th 2026.
+        let options = RepeatOption.presets(for: day("2026-12-10"), locale: Locale(identifier: "en_US"))
+        #expect(options.map(\.rule) == [
+            "every day", "every weekday", "every week on thu", "every 2 weeks on thu",
+            "every month on day 10", "every year on dec 10",
+        ])
+        #expect(options[2].title == "Every week on Thursday")
+        #expect(options[4].title == "Every month on the 10th")
+        #expect(options[5].title == "Every year on Dec 10")
+    }
+
+    @Test func aSavedCopyFromBeforeRepeatsStillLoads() throws {
+        var saved = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task("a"))) as! [String: Any]
+        saved["recurrence"] = nil
+        saved["nextDueDate"] = nil
+        let decoded = try JSONDecoder().decode(TaskItem.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(decoded.recurrence == nil && decoded.title == "a")
+    }
+
     @Test func patchEncodesNullForClearAndOmitsTheRest() throws {
         let body = TaskPatchBody(title: "x", dueDate: .clear, projectId: .set("p"))
         let json = try #require(String(data: JSONEncoder().encode(body), encoding: .utf8))

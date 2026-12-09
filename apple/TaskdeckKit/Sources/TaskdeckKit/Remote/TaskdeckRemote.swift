@@ -7,7 +7,11 @@ public protocol TaskdeckRemote: Sendable {
     func createTask(_ draft: TaskDraft) async throws -> TaskItem
     func updateTask(id: String, _ patch: TaskEditPayload) async throws -> TaskItem
     func moveTask(id: String, toList listID: String) async throws -> TaskItem
-    func completeTask(id: String) async throws -> TaskItem
+    /// Completes a task. For a repeating one, `occurrence` is the due date the
+    /// client saw, so a repeat of the request can't move it twice.
+    func completeTask(id: String, occurrence: DueDate?) async throws -> TaskItem
+    /// Moves a repeating task to its next date without completing it.
+    func skipTask(id: String, occurrence: DueDate?) async throws -> TaskItem
     func reopenTask(id: String) async throws -> TaskItem
     func deleteTask(id: String) async throws
     func createList(name: String) async throws -> TaskList

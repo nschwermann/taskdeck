@@ -81,11 +81,28 @@ actor FakeRemote: TaskdeckRemote {
         return tasks[id]!
     }
 
-    func completeTask(id: String) async throws -> TaskItem {
+    func completeTask(id: String, occurrence: DueDate?) async throws -> TaskItem {
         try checkFailure()
-        calls.append("complete \(id)")
-        tasks[id]!.isDone = true
+        calls.append("complete \(id)" + (occurrence.map { " \($0)" } ?? ""))
+        advanceOrClose(id)
         return tasks[id]!
+    }
+
+    func skipTask(id: String, occurrence: DueDate?) async throws -> TaskItem {
+        try checkFailure()
+        calls.append("skip \(id)" + (occurrence.map { " \($0)" } ?? ""))
+        advanceOrClose(id)
+        return tasks[id]!
+    }
+
+    /// A repeating task moves to its next date; any other task closes.
+    private func advanceOrClose(_ id: String) {
+        if tasks[id]!.recurrence != nil, let next = tasks[id]!.nextDueDate {
+            tasks[id]!.dueDate = next
+            tasks[id]!.nextDueDate = next.adding(days: 7)
+        } else {
+            tasks[id]!.isDone = true
+        }
     }
 
     func reopenTask(id: String) async throws -> TaskItem {

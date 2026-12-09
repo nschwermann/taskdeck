@@ -49,6 +49,7 @@ public struct APIRemote: TaskdeckRemote {
             parentId: draft.parentID,
             priority: draft.priority == 0 ? nil : Int32(draft.priority),
             projectId: draft.projectID,
+            recurrence: draft.recurrence,
             remindAt: draft.remindAt,
             tags: draft.tags.isEmpty ? nil : draft.tags,
             title: draft.title
@@ -86,12 +87,23 @@ public struct APIRemote: TaskdeckRemote {
         }
     }
 
-    public func completeTask(id: String) async throws -> TaskItem {
-        switch try await client.completeTask(path: .init(id: id)) {
+    public func completeTask(id: String, occurrence: DueDate?) async throws -> TaskItem {
+        switch try await client.completeTask(path: .init(id: id), body: occurrence.map { .json(.init(occurrence: $0.description)) }) {
         case .ok(let response): return try TaskItem(response.body.json)
         case .unauthorized: throw RemoteError.unauthorized
         case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
         case .notFound(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
+        }
+    }
+
+    public func skipTask(id: String, occurrence: DueDate?) async throws -> TaskItem {
+        switch try await client.skipTask(path: .init(id: id), body: occurrence.map { .json(.init(occurrence: $0.description)) }) {
+        case .ok(let response): return try TaskItem(response.body.json)
+        case .unauthorized: throw RemoteError.unauthorized
+        case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .notFound(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .unprocessableContent(let r): throw try Self.problem(r.body.applicationProblemJson)
         case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
         }
     }
@@ -169,6 +181,8 @@ extension TaskItem {
             categoryID: task.categoryId,
             projectID: task.projectId,
             tags: task.tags,
+            recurrence: task.recurrence,
+            nextDueDate: try task.nextDueDate.map(Self.parse(DueDate.init)),
             position: task.position,
             completedAt: task.completedAt,
             createdBy: task.createdBy,

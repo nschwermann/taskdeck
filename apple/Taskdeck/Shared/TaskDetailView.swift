@@ -9,6 +9,13 @@ struct TaskDetailView: View {
     @State private var draft: TaskItem?
     @State private var tagsText = ""
     @State private var newSubtask = ""
+    /// The version last loaded or sent. The server may change a task as it
+    /// saves it (a new repeat rule moves the due date to a day it names), so
+    /// a draft that still matches this takes the server's version.
+    @State private var lastSaved: TaskItem?
+    /// True while the Repeat picker shows the free-text rule field.
+    @State private var customRepeat = false
+    @State private var customRule = ""
 
     var body: some View {
         Form {
@@ -25,12 +32,17 @@ struct TaskDetailView: View {
         .onAppear(perform: load)
         .onChange(of: store.task(taskID)) { _, latest in
             // Take the server's version unless this view holds unsaved edits.
-            if let latest, let draft, !hasEdits(draft) { self.draft = latest; tagsText = Self.tagsText(latest.tags) }
+            if let latest, let draft, draft == lastSaved || !hasEdits(draft) {
+                self.draft = latest
+                lastSaved = latest
+                tagsText = Self.tagsText(latest.tags)
+            }
         }
         .task(id: draft) {
             guard let draft, hasEdits(draft) else { return }
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
+            lastSaved = draft
             await store.save(draft)
         }
         .onDisappear {
@@ -52,7 +64,8 @@ struct TaskDetailView: View {
                 get: { task.wrappedValue.dueDate != nil },
                 set: { on in
                     task.wrappedValue.dueDate = on ? DueDate(.now) : nil
-                    if !on { task.wrappedValue.dueTime = nil }
+                    // The server ends the series along with the date.
+                    if !on { task.wrappedValue.dueTime = nil; task.wrappedValue.recurrence = nil }
                 }
             ))
             if let due = task.wrappedValue.dueDate {
@@ -70,6 +83,9 @@ struct TaskDetailView: View {
                         set: { task.wrappedValue.dueTime = DueTime($0) }
                     ), displayedComponents: .hourAndMinute)
                 }
+            }
+            if task.wrappedValue.parentID == nil {
+                repeatPicker(task)
             }
             Toggle("Remind me", isOn: Binding(
                 get: { task.wrappedValue.remindAt != nil },
@@ -128,8 +144,13 @@ struct TaskDetailView: View {
         }
 
         Section {
-            Button(task.wrappedValue.isDone ? "Mark as Open" : "Mark as Done") {
-                task.wrappedValue.isDone.toggle()
+            if task.wrappedValue.recurrence != nil && !task.wrappedValue.isDone {
+                Button("Mark as Done") { Task { await store.setDone(taskID, true) } }
+                Button("Skip This One") { Task { await store.skip(taskID) } }
+            } else {
+                Button(task.wrappedValue.isDone ? "Mark as Open" : "Mark as Done") {
+                    task.wrappedValue.isDone.toggle()
+                }
             }
             Button("Delete Task", role: .destructive) {
                 selection = nil
@@ -140,8 +161,52 @@ struct TaskDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func repeatPicker(_ task: Binding<TaskItem>) -> some View {
+        let rule = task.wrappedValue.recurrence
+        let presets = RepeatOption.presets(for: task.wrappedValue.dueDate ?? DueDate(.now))
+        Picker("Repeat", selection: Binding<RepeatChoice>(
+            get: { customRepeat ? .custom : rule.map(RepeatChoice.rule) ?? .never },
+            set: { choice in
+                switch choice {
+                case .never:
+                    customRepeat = false
+                    task.wrappedValue.recurrence = nil
+                case .rule(let rule):
+                    customRepeat = false
+                    task.wrappedValue.recurrence = rule
+                case .custom:
+                    customRule = rule ?? ""
+                    customRepeat = true
+                }
+            }
+        )) {
+            Text("Never").tag(RepeatChoice.never)
+            ForEach(presets) { Text($0.title).tag(RepeatChoice.rule($0.rule)) }
+            if let rule, !presets.contains(where: { $0.rule == rule }) {
+                Text(rule.prefix(1).uppercased() + rule.dropFirst()).tag(RepeatChoice.rule(rule))
+            }
+            Text("Custom…").tag(RepeatChoice.custom)
+        }
+        if customRepeat {
+            TextField("Rule", text: $customRule, prompt: Text("every mon,wed or every month on last fri"))
+                .onSubmit {
+                    let typed = customRule.trimmingCharacters(in: .whitespaces)
+                    customRepeat = false
+                    task.wrappedValue.recurrence = typed.isEmpty ? nil : typed
+                }
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+        }
+        if rule != nil, let next = task.wrappedValue.nextDueDate {
+            Text("Then \(next.label())").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func load() {
         draft = store.task(taskID)
+        lastSaved = draft
         tagsText = Self.tagsText(draft?.tags ?? [])
     }
 
@@ -158,6 +223,13 @@ struct TaskDetailView: View {
         }
         let inAnHour = Date.now.addingTimeInterval(3600)
         return Calendar.current.date(bySetting: .second, value: 0, of: inAnHour) ?? inAnHour
+    }
+
+    /// What the Repeat picker holds: no rule, a rule, or the free-text field.
+    private enum RepeatChoice: Hashable {
+        case never
+        case rule(String)
+        case custom
     }
 
     static func tagsText(_ tags: [String]) -> String { tags.joined(separator: ", ") }

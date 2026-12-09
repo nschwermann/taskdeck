@@ -68,6 +68,13 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
     public var categoryID: String?
     public var projectID: String?
     public var tags: [String]
+    /// The repeat rule in the server's spelling, such as `every week on thu`.
+    /// Completing a repeating task moves it to its next date instead of
+    /// closing it.
+    public var recurrence: String?
+    /// The occurrence after the current one, worked out by the server; `nil`
+    /// for rules counted from completion.
+    public var nextDueDate: DueDate?
     /// Sort key among siblings, assigned by the server; lower comes first.
     public var position: Int64
     public var completedAt: Date?
@@ -82,7 +89,7 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
         id: String, listID: String, parentID: String? = nil, title: String, notes: String = "",
         isDone: Bool = false, dueDate: DueDate? = nil, dueTime: DueTime? = nil, remindAt: Date? = nil,
         priority: Int = 0, categoryID: String? = nil, projectID: String? = nil, tags: [String] = [],
-        position: Int64 = 0, completedAt: Date? = nil, createdBy: String = "",
+        recurrence: String? = nil, nextDueDate: DueDate? = nil, position: Int64 = 0, completedAt: Date? = nil, createdBy: String = "",
         createdAt: Date = .now, updatedAt: Date = .now, rev: Int64 = 0
     ) {
         self.id = id
@@ -98,6 +105,8 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
         self.categoryID = categoryID
         self.projectID = projectID
         self.tags = tags
+        self.recurrence = recurrence
+        self.nextDueDate = nextDueDate
         self.position = position
         self.completedAt = completedAt
         self.createdBy = createdBy
@@ -126,6 +135,8 @@ public struct TaskDraft: Hashable, Sendable {
     public var categoryID: String?
     public var projectID: String?
     public var tags: [String] = []
+    /// A repeat rule; the server starts the series on its first day.
+    public var recurrence: String?
 
     public init(title: String, listID: String? = nil) {
         self.title = title

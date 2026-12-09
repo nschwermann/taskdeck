@@ -65,6 +65,28 @@ import Testing
         #expect(dated?.dueDate == DueDate(now))
     }
 
+    @Test func completingARepeatingTaskMovesItOnAndSendsTheOccurrence() async {
+        let today = DueDate(.now)
+        var trash = task("trash", due: today.description)
+        trash.recurrence = "every week on thu"
+        trash.nextDueDate = today.adding(days: 7)
+        let remote = FakeRemote(tasks: [trash])
+        let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([trash])), followUpSyncs: [])
+        await store.setDone("trash", true)
+        #expect(store.task("trash")?.isDone == false)
+        #expect(store.task("trash")?.dueDate == today.adding(days: 7))
+        await store.skip("trash")
+        #expect(store.task("trash")?.dueDate == today.adding(days: 14))
+        #expect(await remote.calls.filter { !$0.hasPrefix("changes") } == ["complete trash \(today)", "skip trash \(today.adding(days: 7))"])
+    }
+
+    @Test func aPlainTaskCantBeSkipped() async {
+        let remote = FakeRemote(tasks: [task("a")])
+        let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([task("a")])), followUpSyncs: [])
+        await store.skip("a")
+        #expect(await remote.calls.isEmpty)
+    }
+
     @Test func completingCallsTheEndpointAndKeepsTheResult() async {
         let remote = FakeRemote(tasks: [task("a")])
         let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([task("a")])))

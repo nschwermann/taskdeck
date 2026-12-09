@@ -47,7 +47,8 @@ struct TaskRow: View {
                     Label {
                         Text(due.label(today: today) + (task.dueTime.map { " " + $0.label } ?? ""))
                     } icon: {
-                        Image(systemName: "calendar")
+                        Image(systemName: task.recurrence == nil ? "calendar" : "repeat")
+                            .accessibilityLabel(task.recurrence.map { "Repeats \($0)" } ?? "Due")
                     }
                     .foregroundStyle(task.isOverdue(today: today) ? .red : .secondary)
                 }

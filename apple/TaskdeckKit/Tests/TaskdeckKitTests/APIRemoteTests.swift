@@ -33,8 +33,20 @@ struct APIRemoteTests {
         let updated = try await remote.updateTask(id: created.id, TaskEditPayload(edit: TaskEdit(from: created, to: edited)))
         #expect(updated.dueDate == nil && updated.dueTime == nil && updated.title == "Renamed")
 
-        #expect(try await remote.completeTask(id: created.id).isDone)
+        #expect(try await remote.completeTask(id: created.id, occurrence: nil).isDone)
         #expect(try await !remote.reopenTask(id: created.id).isDone)
+
+        // A repeating task moves on instead of closing, once per occurrence.
+        var weekly = TaskDraft(title: "Take out the trash")
+        weekly.recurrence = "every thursday"
+        let trash = try await remote.createTask(weekly)
+        #expect(trash.recurrence == "every week on thu" && trash.nextDueDate != nil)
+        let first = try #require(trash.dueDate)
+        let moved = try await remote.completeTask(id: trash.id, occurrence: first)
+        #expect(!moved.isDone && moved.dueDate == trash.nextDueDate)
+        #expect(try await remote.completeTask(id: trash.id, occurrence: first).dueDate == moved.dueDate)
+        #expect(try await remote.skipTask(id: trash.id, occurrence: moved.dueDate).dueDate == moved.nextDueDate)
+        try await remote.deleteTask(id: trash.id)
 
         let changes = try await remote.changes(since: start.cursor)
         #expect(changes.tasks.contains { $0.id == created.id })

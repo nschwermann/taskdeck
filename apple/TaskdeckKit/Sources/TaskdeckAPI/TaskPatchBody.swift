@@ -26,6 +26,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
     public var categoryId: PatchField<String>?
     public var projectId: PatchField<String>?
     public var tags: [String]?
+    public var recurrence: PatchField<String>?
 
     public init(
         title: String? = nil,
@@ -36,7 +37,8 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         priority: Int32? = nil,
         categoryId: PatchField<String>? = nil,
         projectId: PatchField<String>? = nil,
-        tags: [String]? = nil
+        tags: [String]? = nil,
+        recurrence: PatchField<String>? = nil
     ) {
         self.title = title
         self.notes = notes
@@ -47,13 +49,14 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         self.categoryId = categoryId
         self.projectId = projectId
         self.tags = tags
+        self.recurrence = recurrence
     }
 
     /// True when the patch would change nothing.
     public var isEmpty: Bool { self == TaskPatchBody() }
 
     enum CodingKeys: String, CodingKey {
-        case title, notes, priority, tags
+        case title, notes, priority, tags, recurrence
         case dueDate = "due_date"
         case dueTime = "due_time"
         case remindAt = "remind_at"
@@ -72,6 +75,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         try container.encode(remindAt, forKey: .remindAt)
         try container.encode(categoryId, forKey: .categoryId)
         try container.encode(projectId, forKey: .projectId)
+        try container.encode(recurrence, forKey: .recurrence)
     }
 
     public init(from decoder: any Decoder) throws {
@@ -85,6 +89,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         remindAt = try container.decodePatch(forKey: .remindAt)
         categoryId = try container.decodePatch(forKey: .categoryId)
         projectId = try container.decodePatch(forKey: .projectId)
+        recurrence = try container.decodePatch(forKey: .recurrence)
     }
 }
 

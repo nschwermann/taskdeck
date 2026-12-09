@@ -150,9 +150,14 @@ public final class TaskdeckStore {
         return await add(draft)
     }
 
-    /// Marks a task done or open.
+    /// Marks a task done or open. Completing a repeating task moves it to its
+    /// next date instead; it stays open.
     public func setDone(_ id: String, _ done: Bool) async {
         guard var edited = snapshot.tasks[id], edited.isDone != done else { return }
+        if done, edited.recurrence != nil {
+            await advance(edited, skipping: false)
+            return
+        }
         edited.isDone = done
         edited.completedAt = done ? .now : nil
         await save(edited)
@@ -172,7 +177,9 @@ public final class TaskdeckStore {
                 if let listID = edit.listID { latest = try await remote.moveTask(id: edited.id, toList: listID) }
                 if !edit.patch.isEmpty { latest = try await remote.updateTask(id: edited.id, TaskEditPayload(edit: edit)) }
                 if let done = edit.isDone {
-                    latest = try await done ? remote.completeTask(id: edited.id) : remote.reopenTask(id: edited.id)
+                    latest = try await done
+                        ? remote.completeTask(id: edited.id, occurrence: original.dueDate)
+                        : remote.reopenTask(id: edited.id)
                 }
                 return latest
             }
@@ -186,6 +193,40 @@ public final class TaskdeckStore {
             pending.remove(edited.id)
             await sync()
         }
+    }
+
+    /// Moves a repeating task to its next date without completing it.
+    public func skip(_ id: String) async {
+        guard let task = snapshot.tasks[id], task.recurrence != nil, !task.isDone else { return }
+        await advance(task, skipping: true)
+    }
+
+    /// Completes or skips the current occurrence of a repeating task. The
+    /// task moves to its next date at once when that's known; the server's
+    /// answer, which also reopens its subtasks, replaces it either way.
+    private func advance(_ task: TaskItem, skipping: Bool) async {
+        var moved = task
+        if let next = task.nextDueDate, next > DueDate(.now) { moved.dueDate = next }
+        snapshot.tasks[task.id] = moved
+        pending.insert(task.id)
+        defer { pending.remove(task.id) }
+        do {
+            let latest = try await saving { [remote] in
+                try await skipping
+                    ? remote.skipTask(id: task.id, occurrence: task.dueDate)
+                    : remote.completeTask(id: task.id, occurrence: task.dueDate)
+            }
+            snapshot.tasks[task.id] = latest
+            persist()
+        } catch {
+            snapshot.tasks[task.id] = task
+            report(error)
+            pending.remove(task.id)
+            await sync()
+            return
+        }
+        // Pick up the subtasks the server reopened.
+        await sync()
     }
 
     /// Deletes a task (and, on the server, its subtasks).

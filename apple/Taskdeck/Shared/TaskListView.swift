@@ -112,6 +112,9 @@ struct TaskListView: View {
     @ViewBuilder
     private func menu(for task: TaskItem) -> some View {
         Button(task.isDone ? "Mark as Open" : "Mark as Done") { toggle(task) }
+        if task.recurrence != nil && !task.isDone {
+            Button("Skip This One") { Task { await store.skip(task.id) } }
+        }
         Menu("Priority") {
             ForEach(0..<4) { level in
                 Button(Priority.names[level]) {
