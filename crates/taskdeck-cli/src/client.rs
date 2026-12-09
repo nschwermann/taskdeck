@@ -4,7 +4,6 @@
 //! the server can't disagree about the shape of a task. TLS is `rustls` with
 //! compiled-in WebPKI roots, the same stack the server uses for backups.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -12,7 +11,6 @@ use serde::de::DeserializeOwned;
 use taskdeck_core::api::{Category, List, MoveTask, NewTask, Problem, Project, Task, TaskPatch, TaskQuery};
 use ureq::Agent;
 use ureq::http::Response;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::config::Config;
 use crate::error::CliError;
@@ -30,23 +28,7 @@ pub struct Client {
 impl Client {
     /// Builds a client for the configured server.
     pub fn new(config: &Config) -> Self {
-        #[allow(
-            deprecated,
-            reason = "ring builds everywhere without cmake; see the server's backup store"
-        )]
-        let crypto = rustls::crypto::ring::default_provider();
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::WebPki)
-            .unversioned_rustls_crypto_provider(Arc::new(crypto))
-            .build();
-        let agent = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .user_agent(concat!("taskdeck-cli/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .new_agent();
+        let agent = taskdeck_core::https::agent(TIMEOUT, concat!("taskdeck-cli/", env!("CARGO_PKG_VERSION")));
         Self {
             agent,
             url: config.url.clone(),

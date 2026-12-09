@@ -4,10 +4,9 @@
 //! Everything that depends on the current day or the local time zone goes
 //! through [`Clock`], so the rules are tested with a fixed day and offset.
 
+use jiff::civil::{Date, DateTime};
+use jiff::tz::{Offset, TimeZone};
 use taskdeck_core::{DueDate, Timestamp};
-use time::format_description::well_known::Rfc3339;
-use time::macros::format_description;
-use time::{Date, Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 use crate::error::CliError;
 
@@ -16,44 +15,43 @@ use crate::error::CliError;
 pub struct Clock {
     /// The local calendar day.
     pub today: Date,
-    /// `None` means "ask the system for the offset at each instant" (so a
-    /// reminder across a daylight-saving change gets the right hour); tests
-    /// pin it.
-    fixed_offset: Option<UtcOffset>,
+    /// `None` means the system time zone, so a reminder across a
+    /// daylight-saving change gets the right hour; tests pin an offset.
+    fixed_offset: Option<Offset>,
 }
 
 impl Clock {
-    /// The system clock and time zone. Falls back to UTC if the local offset
-    /// can't be determined.
+    /// The system clock and time zone (UTC if the zone can't be found).
     pub fn system() -> Self {
-        let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+        let today = jiff::Timestamp::now().to_zoned(Self::system_zone()).date();
         Self {
-            today: now.date(),
+            today,
             fixed_offset: None,
         }
     }
 
     /// A clock pinned to `today` in a fixed offset, for tests.
     #[cfg(test)]
-    pub fn fixed(today: Date, offset: UtcOffset) -> Self {
+    pub fn fixed(today: Date, offset: Offset) -> Self {
         Self {
             today,
             fixed_offset: Some(offset),
         }
     }
 
-    /// The local offset in effect at `instant`.
-    fn offset_at(self, instant: OffsetDateTime) -> UtcOffset {
-        self.fixed_offset
-            .or_else(|| UtcOffset::local_offset_at(instant).ok())
-            .unwrap_or(UtcOffset::UTC)
+    fn system_zone() -> TimeZone {
+        TimeZone::try_system().unwrap_or(TimeZone::UTC)
+    }
+
+    fn zone(self) -> TimeZone {
+        self.fixed_offset.map_or_else(Self::system_zone, TimeZone::fixed)
     }
 
     /// Parses a due date: `today`, `tomorrow`, or `YYYY-MM-DD`.
     pub fn due_date(self, value: &str) -> Result<DueDate, CliError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "today" => Ok(DueDate::from_date(self.today)),
-            "tomorrow" => Ok(DueDate::from_date(self.today + Duration::days(1))),
+            "tomorrow" => Ok(DueDate::from_date(next_day(self.today))),
             other => DueDate::parse(other).map_err(|_| {
                 usage(format!(
                     "`{value}` is not a date: use YYYY-MM-DD, today or tomorrow"
@@ -66,36 +64,43 @@ impl Clock {
     /// (a `T` between the two also works).
     pub fn remind_at(self, value: &str) -> Result<Timestamp, CliError> {
         let value = value.trim();
-        if let Ok(instant) = OffsetDateTime::parse(value, &Rfc3339) {
-            return Ok(Timestamp::from_datetime(instant));
+        if let Ok(instant) = value.parse::<jiff::Timestamp>() {
+            return Ok(Timestamp::from_instant(instant));
         }
         let local = value.replacen('T', " ", 1);
-        let parsed = PrimitiveDateTime::parse(
-            &local,
-            format_description!("[year]-[month]-[day] [hour]:[minute]"),
-        )
-        .map_err(|_| {
+        let wall = DateTime::strptime("%Y-%m-%d %H:%M", &local).map_err(|_| {
             usage(format!(
                 "`{value}` is not a reminder time: use `YYYY-MM-DD HH:MM` (local) or RFC 3339"
             ))
         })?;
-        // Guess with the offset at that wall time read as UTC, then correct
-        // once: exact except within the hour a daylight-saving change skips.
-        let guess = parsed.assume_offset(self.offset_at(parsed.assume_utc()));
-        let instant = parsed.assume_offset(self.offset_at(guess));
-        Ok(Timestamp::from_datetime(instant))
+        // A wall time a daylight-saving change skips or repeats resolves the
+        // way calendars do: forward over a gap, the earlier of a repeat.
+        let instant = self
+            .zone()
+            .to_ambiguous_zoned(wall)
+            .compatible()
+            .map_err(|e| usage(format!("`{value}` is not a reminder time: {e}")))?;
+        Ok(Timestamp::from_instant(instant.timestamp()))
     }
 
     /// Shows an instant as local `YYYY-MM-DD HH:MM`.
     pub fn local(self, timestamp: &Timestamp) -> String {
-        let Ok(instant) = OffsetDateTime::parse(timestamp.as_str(), &Rfc3339) else {
-            return timestamp.to_string();
-        };
-        let local = instant.to_offset(self.offset_at(instant));
-        local
-            .format(format_description!("[year]-[month]-[day] [hour]:[minute]"))
-            .unwrap_or_else(|_| timestamp.to_string())
+        timestamp
+            .instant()
+            .to_zoned(self.zone())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string()
     }
+}
+
+fn next_day(date: Date) -> Date {
+    date.tomorrow()
+        .expect("today is not the last day jiff can represent")
+}
+
+fn previous_day(date: Date) -> Date {
+    date.yesterday()
+        .expect("today is not the first day jiff can represent")
 }
 
 /// Which due dates `taskdeck ls --due` keeps.
@@ -129,7 +134,7 @@ impl DueFilter {
     /// The `due_by` the server can filter on, if any.
     pub fn due_by(&self, clock: Clock) -> Option<DueDate> {
         match self {
-            Self::Overdue => Some(DueDate::from_date(clock.today - Duration::days(1))),
+            Self::Overdue => Some(DueDate::from_date(previous_day(clock.today))),
             Self::Today => Some(DueDate::from_date(clock.today)),
             Self::Upcoming => None,
             Self::By(date) => Some(date.clone()),
@@ -155,10 +160,11 @@ fn usage(message: String) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::{date, offset};
+    use jiff::civil::date;
+    use jiff::tz::offset;
 
     fn clock() -> Clock {
-        Clock::fixed(date!(2026 - 12 - 08), offset!(-6))
+        Clock::fixed(date(2026, 12, 8), offset(-6))
     }
 
     #[test]

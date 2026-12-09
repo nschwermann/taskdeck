@@ -2,14 +2,12 @@
 //!
 //! Requests are blocking (`ureq`) and run on a short-lived blocking thread, so
 //! the server's single async thread never waits on the network. The client is
-//! [`crate::https::agent`].
+//! [`taskdeck_core::https::agent`].
 
 use std::fs::File;
 use std::io::Read;
 use std::time::Duration;
 
-use time::OffsetDateTime;
-use time::macros::format_description;
 use ureq::Agent;
 use ureq::http::Response;
 
@@ -70,7 +68,7 @@ impl Store {
                 ))
             })?
             .to_owned();
-        let agent = crate::https::agent(REQUEST_TIMEOUT);
+        let agent = taskdeck_core::https::agent(REQUEST_TIMEOUT, crate::USER_AGENT);
         Ok(Self {
             agent,
             config: StoreConfig { endpoint, ..config },
@@ -149,9 +147,7 @@ impl Store {
             Some(key) => format!("/{}/{key}", self.config.bucket),
             None => format!("/{}", self.config.bucket),
         });
-        let amz_date = OffsetDateTime::now_utc()
-            .format(format_description!("[year][month][day]T[hour][minute][second]Z"))
-            .expect("a UTC timestamp always formats");
+        let amz_date = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
         let authorization = sigv4::authorization(
             &self.config.credentials,
             &self.config.region,

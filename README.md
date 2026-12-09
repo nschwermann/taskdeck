@@ -94,6 +94,7 @@ The curator turns on when `TASKDECK_CURATOR_API_KEY` is set. A few seconds after
 | --- | --- | --- |
 | `TASKDECK_CURATOR_API_KEY` | — | An Anthropic API key. Setting it turns the curator on. |
 | `TASKDECK_CURATOR_MODEL` | `claude-sonnet-5-5` | The Claude model to ask. |
+| `TASKDECK_CURATOR_DAILY_LIMIT` | `200` | The most tasks a day it sends to Claude; the rest stay as typed. A guard against a leaked token running up the bill. |
 | `TASKDECK_TIME_ZONE` | `UTC` | Your IANA time zone, such as `America/Chicago`, so "tomorrow" means your tomorrow. |
 
 ### Backups and restore

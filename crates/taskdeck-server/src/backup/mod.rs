@@ -30,8 +30,6 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
-use time::macros::format_description;
 
 use crate::db::Db;
 use crate::error::AppError;
@@ -231,9 +229,7 @@ impl Backups {
         };
         drop(raw);
 
-        let stamp = OffsetDateTime::now_utc()
-            .format(format_description!("[year][month][day]T[hour][minute][second]Z"))
-            .expect("a UTC timestamp always formats");
+        let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
         let snapshot = Snapshot {
             key: format!("{}{stamp}-r{rev}{SNAPSHOT_SUFFIX}", self.prefix),
             rev,

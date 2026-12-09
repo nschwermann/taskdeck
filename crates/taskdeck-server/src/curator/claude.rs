@@ -132,7 +132,7 @@ impl Claude {
     /// A client for the configured key and model.
     pub fn new(config: &CuratorConfig) -> Self {
         Self {
-            agent: crate::https::agent(TIMEOUT),
+            agent: taskdeck_core::https::agent(TIMEOUT, crate::USER_AGENT),
             api_key: config.api_key.clone(),
             model: config.model.clone(),
         }

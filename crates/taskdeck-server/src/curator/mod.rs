@@ -82,6 +82,8 @@ pub struct CuratorConfig {
     pub model: String,
     /// The person's time zone, for resolving "tomorrow".
     pub time_zone: TimeZone,
+    /// The most tasks to send to Claude per day (in `time_zone`).
+    pub daily_limit: u32,
 }
 
 impl fmt::Debug for CuratorConfig {
@@ -90,6 +92,7 @@ impl fmt::Debug for CuratorConfig {
             .field("api_key", &"<redacted>")
             .field("model", &self.model)
             .field("time_zone", &self.time_zone.iana_name())
+            .field("daily_limit", &self.daily_limit)
             .finish()
     }
 }
@@ -113,10 +116,19 @@ impl CuratorConfig {
                 "TASKDECK_TIME_ZONE must be an IANA time zone such as America/Chicago, got `{zone}`"
             ))
         })?;
+        let daily_limit = match var("TASKDECK_CURATOR_DAILY_LIMIT") {
+            None => DEFAULT_DAILY_LIMIT,
+            Some(text) => text.parse().map_err(|_| {
+                CuratorError::Config(format!(
+                    "TASKDECK_CURATOR_DAILY_LIMIT must be a whole number, got `{text}`"
+                ))
+            })?,
+        };
         Ok(Some(Self {
             api_key,
             model,
             time_zone,
+            daily_limit,
         }))
     }
 }
@@ -351,9 +363,8 @@ pub fn plan(
     if task.remind_at.is_none()
         && let Some(at) = reminder(task, &patch, &suggestion, time_zone)
         && at > now
-        && let Ok(at) = Timestamp::parse(&at.to_string())
     {
-        patch.remind_at = Some(Some(at));
+        patch.remind_at = Some(Some(Timestamp::from_instant(at)));
     }
 
     if task.priority == 0
@@ -444,6 +455,44 @@ pub enum Outcome {
     Skipped,
 }
 
+/// How many tasks a day the curator sends to Claude unless
+/// `TASKDECK_CURATOR_DAILY_LIMIT` says otherwise. Far more than one person
+/// types; it's there so a leaked token can't run up the bill.
+pub const DEFAULT_DAILY_LIMIT: u32 = 200;
+
+/// Counts the day's calls to Claude against a limit.
+#[derive(Debug)]
+pub struct DailyBudget {
+    limit: u32,
+    day: Option<jiff::civil::Date>,
+    used: u32,
+}
+
+impl DailyBudget {
+    /// A budget of `limit` calls a day.
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            day: None,
+            used: 0,
+        }
+    }
+
+    /// Takes one call on `today` if any are left. Returns `false` once the
+    /// day's calls are used up, until the day changes.
+    pub fn spend(&mut self, today: jiff::civil::Date) -> bool {
+        if self.day != Some(today) {
+            self.day = Some(today);
+            self.used = 0;
+        }
+        if self.used >= self.limit {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}
+
 /// A handle for queueing tasks; cheap to clone.
 #[derive(Clone)]
 pub struct Curator {
@@ -452,10 +501,18 @@ pub struct Curator {
 
 impl Curator {
     /// Starts curating in the background on the current Tokio runtime.
-    pub fn start(db: Arc<Db>, model: Arc<dyn Model>, time_zone: TimeZone) -> Self {
+    /// At most `daily_limit` tasks a day go to the model; the rest stay as
+    /// typed.
+    pub fn start(db: Arc<Db>, model: Arc<dyn Model>, time_zone: TimeZone, daily_limit: u32) -> Self {
         let (queue, mut tasks) = mpsc::channel::<String>(QUEUE);
         tokio::spawn(async move {
+            let mut budget = DailyBudget::new(daily_limit);
             while let Some(id) = tasks.recv().await {
+                let today = jiff::Timestamp::now().to_zoned(time_zone.clone()).date();
+                if !budget.spend(today) {
+                    tracing::warn!(task = %id, limit = daily_limit, "curator's daily limit reached; task saved as typed");
+                    continue;
+                }
                 match curate(&db, &model, &time_zone, &id).await {
                     Ok(Outcome::Curated(task)) => {
                         tracing::info!(task = %id, rev = task.rev, "curated task");
@@ -820,6 +877,17 @@ mod tests {
     }
 
     #[test]
+    fn the_daily_budget_resets_each_day() {
+        let mut budget = DailyBudget::new(2);
+        let monday = jiff::civil::date(2026, 12, 7);
+        assert!(budget.spend(monday));
+        assert!(budget.spend(monday));
+        assert!(!budget.spend(monday));
+        assert!(budget.spend(monday.tomorrow().unwrap()));
+        assert!(!DailyBudget::new(0).spend(monday));
+    }
+
+    #[test]
     fn config_is_off_without_a_key_and_checks_the_zone() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
@@ -835,6 +903,14 @@ mod tests {
             .unwrap();
         assert_eq!(config.model, claude::DEFAULT_MODEL);
         assert_eq!(config.time_zone.iana_name(), Some("UTC"));
+        assert_eq!(config.daily_limit, DEFAULT_DAILY_LIMIT);
+        assert!(
+            CuratorConfig::from_lookup(env(&[
+                ("TASKDECK_CURATOR_API_KEY", "k"),
+                ("TASKDECK_CURATOR_DAILY_LIMIT", "lots"),
+            ]))
+            .is_err()
+        );
         assert!(!format!("{config:?}").contains("\"k\""));
         assert!(
             CuratorConfig::from_lookup(env(&[

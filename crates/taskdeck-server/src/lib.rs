@@ -16,5 +16,7 @@ pub mod db;
 pub mod error;
 mod hex;
 pub mod http;
-mod https;
 pub mod openapi;
+
+/// Sent with every outbound request: backups and the curator.
+const USER_AGENT: &str = concat!("taskdeck-server/", env!("CARGO_PKG_VERSION"));

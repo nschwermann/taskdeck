@@ -32,4 +32,4 @@ Snapshots go to an S3-compatible bucket you configure. They are not encrypted by
 ## Known limits
 
 - One process and one SQLite database: there is no rate limiting beyond what the proxy in front provides, and list endpoints are not paginated.
-- A leaked device token could add tasks that the curator then sends to the Claude API, one at a time. Revoke it with `taskdeck-server token revoke <name>`, and set a spend limit on the API key.
+- A leaked device token could add tasks that the curator then sends to the Claude API, up to `TASKDECK_CURATOR_DAILY_LIMIT` (200) a day. Revoke it with `taskdeck-server token revoke <name>`, and set a spend limit on the API key too.

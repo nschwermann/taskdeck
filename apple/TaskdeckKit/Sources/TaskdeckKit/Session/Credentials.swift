@@ -16,14 +16,24 @@ public struct Credentials: Equatable, Sendable {
 /// token is never written to a file, and stays out of device backups.
 public struct CredentialStore: Sendable {
     private let service: String
+    private let defaultsSuite: String?
     private let defaultsKey = "serverURL"
 
-    public init(service: String = "Taskdeck") {
+    /// - Parameters:
+    ///   - service: The Keychain service the token is saved under.
+    ///   - defaultsSuite: The user defaults suite the server URL is saved in;
+    ///     `nil` for the app's own.
+    public init(service: String = "Taskdeck", defaultsSuite: String? = nil) {
         self.service = service
+        self.defaultsSuite = defaultsSuite
+    }
+
+    private var defaults: UserDefaults {
+        defaultsSuite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
     }
 
     public func load() -> Credentials? {
-        guard let text = UserDefaults.standard.string(forKey: defaultsKey),
+        guard let text = defaults.string(forKey: defaultsKey),
               let url = URL(string: text),
               let token = readToken(account: url.absoluteString)
         else { return nil }
@@ -32,14 +42,14 @@ public struct CredentialStore: Sendable {
 
     public func save(_ credentials: Credentials) throws {
         try writeToken(credentials.token, account: credentials.serverURL.absoluteString)
-        UserDefaults.standard.set(credentials.serverURL.absoluteString, forKey: defaultsKey)
+        defaults.set(credentials.serverURL.absoluteString, forKey: defaultsKey)
     }
 
     public func clear() {
-        if let text = UserDefaults.standard.string(forKey: defaultsKey) {
+        if let text = defaults.string(forKey: defaultsKey) {
             deleteToken(account: text)
         }
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        defaults.removeObject(forKey: defaultsKey)
     }
 
     // MARK: Keychain

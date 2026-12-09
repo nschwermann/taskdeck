@@ -329,12 +329,13 @@ mod tests {
     use super::*;
     use crate::resolve::tests::task_with;
     use clap::Parser;
+    use jiff::civil::date;
+    use jiff::tz::offset;
     use taskdeck_core::api::Project;
     use taskdeck_core::{Color, Timestamp};
-    use time::macros::{date, offset};
 
     fn clock() -> Clock {
-        Clock::fixed(date!(2026 - 12 - 08), offset!(-6))
+        Clock::fixed(date(2026, 12, 8), offset(-6))
     }
 
     fn names() -> Names {

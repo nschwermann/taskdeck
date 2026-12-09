@@ -249,7 +249,7 @@ fn serve(
         if let Some(config) = curator {
             tracing::info!(model = %config.model, time_zone = ?config.time_zone.iana_name(), "curator on");
             let model = Arc::new(Claude::new(&config));
-            let curator = Curator::start(Arc::clone(&state.db), model, config.time_zone);
+            let curator = Curator::start(Arc::clone(&state.db), model, config.time_zone, config.daily_limit);
             state = state.with_curator(curator);
         }
         if let Some((backups, interval)) = backups {

@@ -226,8 +226,9 @@ pub fn category_table(categories: &[Category]) -> String {
 mod tests {
     use super::*;
     use crate::resolve::tests::task_with;
+    use jiff::civil::date;
+    use jiff::tz::offset;
     use taskdeck_core::{DueDate, DueTime, Slug, Timestamp};
-    use time::macros::{date, offset};
 
     fn names() -> Names {
         let now = Timestamp::parse("2026-12-08T00:00:00Z").unwrap();
@@ -281,7 +282,7 @@ mod tests {
         let mut task = task_with("019b0000-aaaa-7000-8000-00000000a1b2", "Call the bank");
         task.notes = "About the wire fee.\n\nAsk for Dana.".into();
         task.remind_at = Some(Timestamp::parse("2026-12-09T15:00:00Z").unwrap());
-        let clock = Clock::fixed(date!(2026 - 12 - 08), offset!(-6));
+        let clock = Clock::fixed(date(2026, 12, 8), offset(-6));
         let text = task_detail(&task, &[], &names(), clock);
         assert!(text.starts_with("Call the bank\n  id        019b0000"), "{text}");
         assert!(text.contains("  remind    2026-12-09 09:00\n"), "{text}");

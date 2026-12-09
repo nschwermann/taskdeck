@@ -6,20 +6,15 @@
 
 use std::fmt;
 
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
-use time::format_description::well_known::Rfc3339;
-use time::macros::format_description;
-use time::{Date, OffsetDateTime, Time, UtcOffset};
 use utoipa::ToSchema;
 
 use crate::ValidationError;
 
-const DATE_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
-    format_description!("[year]-[month]-[day]");
-const TIME_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
-    format_description!("[hour]:[minute]");
-const TIMESTAMP_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
-    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
+const DATE_FORMAT: &str = "%Y-%m-%d";
+const TIME_FORMAT: &str = "%H:%M";
 
 /// The day a task is due, as `YYYY-MM-DD`.
 ///
@@ -33,14 +28,22 @@ pub struct DueDate(String);
 impl DueDate {
     /// Parses `YYYY-MM-DD`, rejecting dates that don't exist (such as Feb 30).
     pub fn parse(value: &str) -> Result<Self, ValidationError> {
-        let date = Date::parse(value, DATE_FORMAT)
-            .map_err(|_| ValidationError::new("due_date", format!("`{value}` is not a YYYY-MM-DD date")))?;
-        Ok(Self::from_date(date))
+        Date::strptime(DATE_FORMAT, value)
+            .ok()
+            .map(Self::from_date)
+            // Only the canonical spelling: no `26-12-24`, no `2026-1-5`.
+            .filter(|date| date.as_str() == value)
+            .ok_or_else(|| ValidationError::new("due_date", format!("`{value}` is not a YYYY-MM-DD date")))
     }
 
     /// Builds a due date from a calendar date.
     pub fn from_date(date: Date) -> Self {
-        Self(date.format(DATE_FORMAT).expect("a Date always formats"))
+        Self(date.strftime(DATE_FORMAT).to_string())
+    }
+
+    /// The calendar date.
+    pub fn date(&self) -> Date {
+        Date::strptime(DATE_FORMAT, &self.0).expect("a DueDate holds a valid date")
     }
 
     /// The date as `YYYY-MM-DD`.
@@ -60,10 +63,16 @@ pub struct DueTime(String);
 impl DueTime {
     /// Parses 24-hour `HH:MM`.
     pub fn parse(value: &str) -> Result<Self, ValidationError> {
-        let parsed = Time::parse(value, TIME_FORMAT).map_err(|_| {
-            ValidationError::new("due_time", format!("`{value}` is not a 24-hour HH:MM time"))
-        })?;
-        Ok(Self(parsed.format(TIME_FORMAT).expect("a Time always formats")))
+        Time::strptime(TIME_FORMAT, value)
+            .ok()
+            .map(|time| Self(time.strftime(TIME_FORMAT).to_string()))
+            .filter(|time| time.as_str() == value)
+            .ok_or_else(|| ValidationError::new("due_time", format!("`{value}` is not a 24-hour HH:MM time")))
+    }
+
+    /// The time of day.
+    pub fn time(&self) -> Time {
+        Time::strptime(TIME_FORMAT, &self.0).expect("a DueTime holds a valid time")
     }
 
     /// The time as `HH:MM`.
@@ -85,24 +94,35 @@ pub struct Timestamp(String);
 impl Timestamp {
     /// Parses any RFC 3339 timestamp and normalises it to UTC.
     pub fn parse(value: &str) -> Result<Self, ValidationError> {
-        let instant = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
+        let instant: jiff::Timestamp = value.parse().map_err(|_| {
             ValidationError::new("timestamp", format!("`{value}` is not an RFC 3339 timestamp"))
         })?;
-        Ok(Self::from_datetime(instant))
+        Ok(Self::from_instant(instant))
     }
 
     /// Builds a timestamp from an instant, truncating to milliseconds.
-    pub fn from_datetime(instant: OffsetDateTime) -> Self {
-        let utc = instant.to_offset(UtcOffset::UTC);
-        Self(
-            utc.format(TIMESTAMP_FORMAT)
-                .expect("a UTC datetime always formats"),
-        )
+    pub fn from_instant(instant: jiff::Timestamp) -> Self {
+        let utc = instant.to_zoned(TimeZone::UTC).datetime();
+        Self(format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            utc.year(),
+            utc.month(),
+            utc.day(),
+            utc.hour(),
+            utc.minute(),
+            utc.second(),
+            utc.millisecond(),
+        ))
     }
 
     /// The current instant, read from the system clock.
     pub fn now() -> Self {
-        Self::from_datetime(OffsetDateTime::now_utc())
+        Self::from_instant(jiff::Timestamp::now())
+    }
+
+    /// The instant.
+    pub fn instant(&self) -> jiff::Timestamp {
+        self.0.parse().expect("a Timestamp holds a valid instant")
     }
 
     /// The timestamp as text.
@@ -175,6 +195,24 @@ mod tests {
         let ts = Timestamp::parse("2026-12-08T17:30:00.123456Z").unwrap();
         assert_eq!(ts.as_str(), "2026-12-08T17:30:00.123Z");
         assert!(Timestamp::parse("2026-12-08 17:30").is_err());
+        assert!(
+            Timestamp::parse("2026-12-08T17:30:00").is_err(),
+            "an offset is required"
+        );
+    }
+
+    #[test]
+    fn values_round_trip_to_their_types() {
+        let ts = Timestamp::parse("2026-12-08T17:30:00.250Z").unwrap();
+        assert_eq!(Timestamp::from_instant(ts.instant()), ts);
+        assert_eq!(
+            DueDate::parse("2026-12-24").unwrap().date(),
+            jiff::civil::date(2026, 12, 24)
+        );
+        assert_eq!(
+            DueTime::parse("09:30").unwrap().time(),
+            jiff::civil::time(9, 30, 0, 0)
+        );
     }
 
     #[test]

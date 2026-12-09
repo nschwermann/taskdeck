@@ -196,14 +196,14 @@ pub fn authenticate(conn: &Connection, secret: &str) -> AppResult<Option<Actor>>
 
 /// Refreshes `last_used_at` if it is more than an hour old.
 fn touch(conn: &Connection, id: &str, last_used_at: Option<&str>) -> AppResult<()> {
-    let now = time::OffsetDateTime::now_utc();
+    let now = jiff::Timestamp::now();
     let stale = last_used_at
-        .and_then(|ts| time::OffsetDateTime::parse(ts, &time::format_description::well_known::Rfc3339).ok())
-        .is_none_or(|last| (now - last).whole_seconds() >= LAST_USED_GRANULARITY_SECS);
+        .and_then(|ts| ts.parse::<jiff::Timestamp>().ok())
+        .is_none_or(|last| now.as_second() - last.as_second() >= LAST_USED_GRANULARITY_SECS);
     if stale {
         conn.execute(
             "UPDATE tokens SET last_used_at = ?2 WHERE id = ?1",
-            params![id, Timestamp::from_datetime(now).as_str()],
+            params![id, Timestamp::from_instant(now).as_str()],
         )?;
     }
     Ok(())

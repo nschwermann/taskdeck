@@ -32,7 +32,7 @@ impl Model for Scripted {
 
 fn app_with(model: Arc<Scripted>) -> TestApp {
     TestApp::with(|state| {
-        let curator = Curator::start(state.db.clone(), model, TimeZone::UTC);
+        let curator = Curator::start(state.db.clone(), model, TimeZone::UTC, 100);
         state.with_curator(curator)
     })
 }
