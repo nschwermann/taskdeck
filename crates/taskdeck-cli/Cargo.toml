@@ -1,0 +1,30 @@
+[package]
+name = "taskdeck-cli"
+description = "`taskdeck`: read and write Taskdeck tasks from a terminal, for people and coding agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "taskdeck"
+path = "src/main.rs"
+
+[dependencies]
+taskdeck-core.workspace = true
+clap.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["local-offset"] }
+ureq.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+taskdeck-server.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

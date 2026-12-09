@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/taskdeck-core", "crates/taskdeck-server"]
+members = ["crates/taskdeck-core", "crates/taskdeck-server", "crates/taskdeck-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ repository = "https://github.com/OWNER/taskdeck"
 
 [workspace.dependencies]
 taskdeck-core = { path = "crates/taskdeck-core" }
+taskdeck-server = { path = "crates/taskdeck-server" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "macros"] }
 base64 = "0.22"

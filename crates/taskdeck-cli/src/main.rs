@@ -1,0 +1,280 @@
+//! `taskdeck`: the Taskdeck command line, for people and coding agents.
+//!
+//! Every command talks to the server over its HTTP API; nothing is cached
+//! locally. `--json` prints the API's own objects, so scripts and agents parse
+//! the same shapes the apps do.
+
+mod args;
+mod client;
+mod clock;
+mod config;
+mod error;
+mod format;
+mod resolve;
+
+use std::io::Write;
+use std::process::ExitCode;
+
+use clap::Parser;
+use serde::Serialize;
+use taskdeck_core::api::{MoveTask, StatusFilter, Task, TaskQuery};
+
+use crate::args::{AddArgs, Cli, Command, EditArgs, LsArgs};
+use crate::client::Client;
+use crate::clock::{Clock, DueFilter};
+use crate::config::Config;
+use crate::error::CliError;
+use crate::format::Names;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("taskdeck: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), CliError> {
+    let clock = Clock::system();
+    let client = Client::new(&Config::load()?);
+    let app = App {
+        client,
+        clock,
+        json: cli.json,
+    };
+    match cli.command {
+        Command::Ls(args) => app.ls(&args),
+        Command::Add(args) => app.add(&args),
+        Command::Show { id } => app.show(&id),
+        Command::Edit(args) => app.edit(&args),
+        Command::Done { id } => {
+            let task = app.client.complete(&app.task(&id)?.id)?;
+            app.print_task("Done", &task)
+        }
+        Command::Reopen { id } => {
+            let task = app.client.reopen(&app.task(&id)?.id)?;
+            app.print_task("Reopened", &task)
+        }
+        Command::Rm { id } => {
+            let task = app.task(&id)?;
+            app.client.delete_task(&task.id)?;
+            if app.json {
+                print_json(&serde_json::json!({ "deleted": task.id }))
+            } else {
+                print(&format::confirmation("Deleted", &task))
+            }
+        }
+        Command::Lists => {
+            let lists = app.client.lists()?;
+            app.output(&lists, || format::list_table(&lists))
+        }
+        Command::Projects => {
+            let projects = app.client.projects()?;
+            app.output(&projects, || format::project_table(&projects))
+        }
+        Command::Categories => {
+            let categories = app.client.categories()?;
+            app.output(&categories, || format::category_table(&categories))
+        }
+    }
+}
+
+/// One invocation: the client, today's date, and the output mode.
+struct App {
+    client: Client,
+    clock: Clock,
+    json: bool,
+}
+
+impl App {
+    fn ls(&self, args: &LsArgs) -> Result<(), CliError> {
+        let due = args
+            .due
+            .as_deref()
+            .map(|d| DueFilter::parse(d, self.clock))
+            .transpose()?;
+        let names = self.names(
+            args.list.is_some(),
+            args.project.is_some(),
+            args.category.is_some(),
+        )?;
+        let query = TaskQuery {
+            list_id: args
+                .list
+                .as_deref()
+                .map(|l| resolve::list(&names.lists, l).map(|l| l.id.clone()))
+                .transpose()?,
+            status: Some(if args.all {
+                StatusFilter::All
+            } else if args.done {
+                StatusFilter::Done
+            } else {
+                StatusFilter::Open
+            }),
+            project_id: args
+                .project
+                .as_deref()
+                .map(|p| resolve::project(&names.projects, p).map(|p| p.id.clone()))
+                .transpose()?,
+            category_id: args
+                .category
+                .as_deref()
+                .map(|c| resolve::category(&names.categories, c).map(|c| c.id.clone()))
+                .transpose()?,
+            tag: args
+                .tag
+                .as_deref()
+                .map(|t| t.trim_start_matches('#').to_ascii_lowercase()),
+            due_by: due.as_ref().and_then(|d| d.due_by(self.clock)),
+            external_id: None,
+        };
+        let mut tasks = self.client.tasks(&query)?;
+        if let Some(due) = &due {
+            tasks.retain(|t| due.keeps(t.due_date.as_ref(), self.clock));
+        }
+        if self.json {
+            return print_json(&tasks);
+        }
+        let names = self.names_for(&tasks, names)?;
+        print(&format::task_table(&tasks, &names))
+    }
+
+    fn add(&self, args: &AddArgs) -> Result<(), CliError> {
+        let (projects, categories) = args.needs();
+        let names = self.names(args.list.is_some(), projects, categories)?;
+        let mut new = args::new_task(args, &names, self.clock)?;
+        if let Some(list) = &args.list {
+            new.list_id = Some(resolve::list(&names.lists, list)?.id.clone());
+        }
+        if let Some(parent) = &args.parent {
+            new.parent_id = Some(self.task(parent)?.id);
+        }
+        let task = self.client.create_task(&new)?;
+        self.print_task("Added", &task)
+    }
+
+    fn show(&self, id: &str) -> Result<(), CliError> {
+        let task = self.task(id)?;
+        let subtasks: Vec<Task> = self
+            .client
+            .tasks(&TaskQuery {
+                list_id: Some(task.list_id.clone()),
+                status: Some(StatusFilter::All),
+                ..TaskQuery::default()
+            })?
+            .into_iter()
+            .filter(|t| t.parent_id.as_deref() == Some(task.id.as_str()))
+            .collect();
+        if self.json {
+            return print_json(&task);
+        }
+        let names = self.names_for(std::slice::from_ref(&task), Names::default())?;
+        print(&format::task_detail(&task, &subtasks, &names, self.clock))
+    }
+
+    fn edit(&self, args: &EditArgs) -> Result<(), CliError> {
+        let current = self.task(&args.id)?;
+        let names = self.names(
+            args.list.is_some(),
+            args.fields.project.is_some(),
+            args.fields.category.is_some(),
+        )?;
+        let patch = args::task_patch(args, &current, &names, self.clock)?;
+        if args::is_empty(&patch) && args.list.is_none() {
+            return Err(CliError::Usage(
+                "nothing to change: pass a field such as --title, --due or --priority".into(),
+            ));
+        }
+        let mut task = current;
+        if !args::is_empty(&patch) {
+            task = self.client.update_task(&task.id, &patch)?;
+        }
+        if let Some(list) = &args.list {
+            let list_id = resolve::list(&names.lists, list)?.id.clone();
+            if list_id != task.list_id {
+                let to = MoveTask {
+                    list_id: Some(list_id),
+                    ..MoveTask::default()
+                };
+                task = self.client.move_task(&task.id, &to)?;
+            }
+        }
+        self.print_task("Updated", &task)
+    }
+
+    /// Finds a task from a full id, or from a short or partial one.
+    fn task(&self, input: &str) -> Result<Task, CliError> {
+        if resolve::is_full_id(input) {
+            return self.client.task(input);
+        }
+        let all = self.client.tasks(&TaskQuery {
+            status: Some(StatusFilter::All),
+            ..TaskQuery::default()
+        })?;
+        resolve::task(&all, input).cloned()
+    }
+
+    /// Fetches only the lookups a command needs.
+    fn names(&self, lists: bool, projects: bool, categories: bool) -> Result<Names, CliError> {
+        Ok(Names {
+            lists: if lists { self.client.lists()? } else { Vec::new() },
+            projects: if projects {
+                self.client.projects()?
+            } else {
+                Vec::new()
+            },
+            categories: if categories {
+                self.client.categories()?
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    /// Fills in whatever `names` lacks for showing `tasks`.
+    fn names_for(&self, tasks: &[Task], mut names: Names) -> Result<Names, CliError> {
+        if names.lists.is_empty() && !tasks.is_empty() {
+            names.lists = self.client.lists()?;
+        }
+        if names.projects.is_empty() && tasks.iter().any(|t| t.project_id.is_some()) {
+            names.projects = self.client.projects()?;
+        }
+        if names.categories.is_empty() && tasks.iter().any(|t| t.category_id.is_some()) {
+            names.categories = self.client.categories()?;
+        }
+        Ok(names)
+    }
+
+    fn print_task(&self, verb: &str, task: &Task) -> Result<(), CliError> {
+        self.output(task, || format::confirmation(verb, task))
+    }
+
+    fn output<T: Serialize>(&self, value: &T, text: impl FnOnce() -> String) -> Result<(), CliError> {
+        if self.json {
+            print_json(value)
+        } else {
+            print(&text())
+        }
+    }
+}
+
+/// Writes `value` as pretty JSON.
+fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
+    let mut json = serde_json::to_string_pretty(value).expect("API types always serialize");
+    json.push('\n');
+    print(&json)
+}
+
+/// Writes to stdout, treating a closed pipe (`taskdeck ls | head`) as success.
+fn print(text: &str) -> Result<(), CliError> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(CliError::Usage(format!("writing output: {e}")))
+        }
+        _ => Ok(()),
+    }
+}
