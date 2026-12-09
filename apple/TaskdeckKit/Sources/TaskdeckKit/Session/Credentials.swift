@@ -37,59 +37,62 @@ public struct CredentialStore: Sendable {
 
     public func clear() {
         if let text = UserDefaults.standard.string(forKey: defaultsKey) {
-            SecItemDelete(query(account: text) as CFDictionary)
+            deleteToken(account: text)
         }
         UserDefaults.standard.removeObject(forKey: defaultsKey)
     }
 
     // MARK: Keychain
 
-    /// The data protection keychain (no per-build access prompts on macOS)
-    /// needs a signed app with a team. Builds signed to run locally fall back
-    /// to the login keychain.
-    private func query(account: String) -> [String: Any] {
+    /// The data protection keychain avoids per-build access prompts on macOS,
+    /// but only a build signed with a team may use it. A build signed to run
+    /// locally gets `errSecMissingEntitlement` there and uses the login
+    /// keychain instead, so every call tries both, in that order.
+    private static let keychains = [true, false]
+
+    private func query(account: String, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        if Self.dataProtectionAvailable { query[kSecUseDataProtectionKeychain as String] = true }
+        if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
         return query
     }
 
-    /// Whether this build may use the data protection keychain.
-    private static let dataProtectionAvailable: Bool = {
-        let probe: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Taskdeck.probe",
-            kSecUseDataProtectionKeychain as String: true,
-        ]
-        return SecItemCopyMatching(probe as CFDictionary, nil) != errSecMissingEntitlement
-    }()
-
     private func readToken(account: String) -> String? {
-        var query = query(account: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
-        else { return nil }
-        return String(data: data, encoding: .utf8)
+        for dataProtection in Self.keychains {
+            var query = query(account: account, dataProtection: dataProtection)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: AnyObject?
+            if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data {
+                return String(data: data, encoding: .utf8)
+            }
+        }
+        return nil
     }
 
     private func writeToken(_ token: String, account: String) throws {
-        let data = Data(token.utf8)
-        let base = query(account: account)
+        var status = errSecMissingEntitlement
+        for dataProtection in Self.keychains where status == errSecMissingEntitlement {
+            status = upsert(Data(token.utf8), query(account: account, dataProtection: dataProtection))
+        }
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+    }
+
+    private func upsert(_ data: Data, _ base: [String: Any]) -> OSStatus {
         let status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var add = base
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            let added = SecItemAdd(add as CFDictionary, nil)
-            guard added == errSecSuccess else { throw KeychainError(status: added) }
-        } else if status != errSecSuccess {
-            throw KeychainError(status: status)
+        guard status == errSecItemNotFound else { return status }
+        var add = base
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private func deleteToken(account: String) {
+        for dataProtection in Self.keychains {
+            SecItemDelete(query(account: account, dataProtection: dataProtection) as CFDictionary)
         }
     }
 }
