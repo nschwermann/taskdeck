@@ -51,7 +51,7 @@ Every request carries a bearer token, and every token has a name (`mac`, `claude
 - as `created_by` on new tasks;
 - as `actor` on every entry in `task_events`, which logs created, updated (with the changed fields), moved, completed, reopened, deleted, and client-reported events such as `agent_launched`.
 
-The curator's edits are recorded under the actor `curator`. When it rewrites a title, its `updated` event also keeps the old one as `title_was`.
+The curator's edits are recorded under the actor `curator`. When it rewrites a title, its `updated` event also keeps the old one as `title_was`. Changes made over MCP are recorded under the token's name, or, for an OAuth client, the name in its metadata document (`Claude`, say).
 
 ## Memory budget
 
@@ -62,9 +62,11 @@ The server is meant to run on a metered host where RAM is the main cost, so thes
 | A `current_thread` Tokio runtime | One OS thread. Each extra worker would cost a stack and allocator arenas. |
 | Synchronous SQLite calls in handlers | A query on one person's data takes microseconds, and a blocking pool would add threads. |
 | A 1 MiB SQLite page cache, no mmap | Caps the biggest consumer of memory. |
-| A static musl binary on `busybox` | No runtime libraries or daemons; a 5.4 MB image. Busybox adds only `sh`, which hosts such as `railway ssh` need to run admin commands. |
+| A static musl binary on `busybox` | No runtime libraries or daemons; an image of about 7 MB. Busybox adds only `sh`, which hosts such as `railway ssh` need to run admin commands. |
 | Backups in-process | A sidecar such as Litestream would roughly double resident memory. |
 | Hand-written SigV4 over `ureq` + `rustls`/`ring` | An AWS SDK would pull in a second async stack. The client is built only when a backup runs. |
+| MCP over the official SDK (`rmcp`), stateless | Mounted on the same router and runtime, with no sessions, so an idle client costs nothing. Tool definitions are generated ahead of time into `api/mcp-tools.json` and embedded: building the OpenAPI document at startup left about 1.7 MB of freed heap behind. |
+| Stateless sign-ins | A sign-in in progress is carried in the consent form and Google's `state`, signed, rather than held by the server. Only codes issued after an allowed person signs in are kept, for a minute, at most 32. Grants and tokens are rows in SQLite. |
 | The curator over the same `ureq` client | One queue and one task on the existing runtime. A request borrows a blocking thread only while it is in flight, so an idle curator costs almost nothing. The time zone database is compiled in (about 400 KB of binary, not RAM), since the image has no `/usr/share/zoneinfo`. |
 
 Measured figures are in the [README](../README.md#memory).
@@ -92,6 +94,24 @@ Tests cover the signature against AWS's published examples and the whole round t
 - **Clients** see the change through `/v1/changes` like any other edit. TaskdeckKit pulls twice in the 12 seconds after an add, so the tidied task appears almost at once.
 
 Tests cover `plan`'s rules, the reply parsing, and the whole path through the router with a scripted model in place of Claude.
+
+## MCP and OAuth
+
+[`mcp`](../crates/taskdeck-server/src/mcp.rs) serves `/mcp`, the Model Context Protocol's streamable HTTP transport, so assistants such as Claude can use the tasks directly.
+
+- **Tools:** twelve, each wrapping one REST operation: list, get, create, update, complete, reopen, move and delete tasks, a task's history, and listing lists, projects and categories. Each tool's description and input schema come from that operation in the OpenAPI document, inlined so the schema stands alone, and are checked in as `api/mcp-tools.json` (a test fails if it drifts). A call runs the same `db` function the REST handler does. Results are compact JSON without sync fields (`rev`, `position`) or empty values, to save the assistant tokens.
+- **Stateless:** no MCP sessions, and plain JSON responses rather than event streams. The SDK's `Host` allow-list (a guard against DNS rebinding for unauthenticated local servers) is off, since every request needs a bearer token.
+- **Auth:** `/mcp` takes an API token, or an OAuth access token issued for `/mcp`. `/v1` doesn't take OAuth tokens. Without a valid token the 401 points to the OAuth metadata, which is how clients find out how to sign in.
+
+[`oauth`](../crates/taskdeck-server/src/oauth/mod.rs) is a small OAuth 2.1 authorization server, on only when `TASKDECK_GOOGLE_CLIENT_ID` is set. Google can't be the authorization server for MCP clients itself, because it supports neither Client ID Metadata Documents nor dynamic registration, so Taskdeck issues its own tokens and asks Google only who is signing in.
+
+1. **Discovery:** `/.well-known/oauth-protected-resource/mcp` (RFC 9728) names this server as the authorization server, and `/.well-known/oauth-authorization-server` (RFC 8414) advertises the code flow, S256 PKCE, public clients and Client ID Metadata Documents.
+2. **`GET /oauth/authorize`:** the client id is the URL of its metadata document, and must be on the allow-list (`TASKDECK_OAUTH_CLIENTS`, Claude's two clients by default). The server fetches the document (HTTPS on a public-looking name, no redirects, 16 KiB, 8 seconds, two fetches at a time, cached ten minutes) and requires the redirect URI to be one it lists, with any port for loopback redirects. Until then, errors are shown as a page rather than redirected. Then it checks the response type, the PKCE challenge and the `resource`, and shows a consent page naming the client, its URL and where the browser will return. The request rides along in the form, signed (HMAC-SHA256 with a key made at startup) and good for ten minutes, so nothing is stored.
+3. **`POST /oauth/authorize`:** accepted only with this server's `Origin` (the consent page uses `Referrer-Policy: same-origin`, since `no-referrer` would make browsers send `Origin: null`). Approving sets a `__Host-` cookie (`HttpOnly`, `SameSite=Lax`) and sends the browser to Google with PKCE of its own; the signed request, now naming the cookie's hash and a nonce that derives the PKCE verifier, travels as Google's `state`.
+4. **`GET /oauth/google/callback`:** needs the cookie from the browser that approved, so a link to Google can't be used to approve on someone's behalf. The server exchanges Google's code over TLS (so the ID token needn't be signature-checked; its issuer, audience, expiry and verified email are), and continues only for an address in `TASKDECK_OAUTH_ALLOWED_EMAILS`. The client gets a one-time code, valid for a minute, with `state` and `iss`.
+5. **`POST /oauth/token`:** the code, with its client id, redirect URI and PKCE verifier, becomes a grant ([`db/oauth.rs`](../crates/taskdeck-server/src/db/oauth.rs)) with an access token (an hour) and a refresh token (90 days from last use). Refreshing rotates both. A used refresh token presented again within a minute is refused, as a client's retry; after that it revokes the whole grant. Only hashes are stored. `taskdeck-server oauth list` and `oauth revoke` manage grants.
+
+Tests cover each piece and the whole flow through the router, with a fake Google and a fake client document.
 
 ## Apple clients
 

@@ -17,6 +17,7 @@ pub mod categories;
 pub mod changes;
 pub mod events;
 pub mod lists;
+pub mod oauth;
 pub mod projects;
 mod rows;
 pub mod tasks;
@@ -32,7 +33,10 @@ use crate::error::AppResult;
 
 /// Schema migrations, applied in order. A database's `user_version` records
 /// how many have run.
-const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/0001_init.sql"),
+    include_str!("../../migrations/0002_oauth.sql"),
+];
 
 /// The schema version this build migrates databases to.
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();

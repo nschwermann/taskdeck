@@ -108,14 +108,20 @@ pub struct Actor {
     pub kind: TokenKind,
 }
 
-fn hash(secret: &str) -> String {
+/// The stored form of a secret: its SHA-256, in hex.
+pub(crate) fn hash(secret: &str) -> String {
     crate::hex::encode(&Sha256::digest(secret.as_bytes()))
 }
 
 fn new_secret() -> String {
+    random_secret(SECRET_PREFIX)
+}
+
+/// 256 random bits, base64url-encoded, after `prefix`.
+pub(crate) fn random_secret(prefix: &str) -> String {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).expect("the OS random source is available");
-    format!("{SECRET_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Creates a token and returns its details and its secret. The secret can't

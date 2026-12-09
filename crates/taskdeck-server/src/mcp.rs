@@ -1,0 +1,456 @@
+//! The MCP endpoint: Taskdeck's tasks as tools for AI assistants.
+//!
+//! Each tool is one operation of the REST API, and its description and input
+//! schema are taken from the OpenAPI document ([`crate::openapi`]). Building
+//! that document at startup would leave a couple of MiB of freed heap behind,
+//! so the tools are generated ahead of time into `api/mcp-tools.json`
+//! ([`tools_json`]), which the server embeds; a test fails when the file
+//! drifts from the code. A call runs the same [`crate::db`] function the REST
+//! handler does, as the actor the request authenticated as.
+//!
+//! The endpoint is stateless: nothing is kept between requests, so an idle
+//! client costs no memory.
+
+use std::sync::Arc;
+
+use axum::http::request::Parts;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+use taskdeck_core::api::{MoveTask, NewTask, TaskPatch, TaskQuery, TaskStatus};
+use utoipa::OpenApi;
+
+use crate::db::tokens::Actor;
+use crate::db::{Db, categories, events, lists, projects, tasks};
+use crate::error::AppError;
+use crate::openapi::ApiDoc;
+
+/// The largest request body `/mcp` accepts.
+const MAX_BODY_BYTES: usize = 128 * 1024;
+
+/// What a tool does to data, for the client's confirmation prompts.
+#[derive(Clone, Copy)]
+enum Effect {
+    Reads,
+    Writes,
+    Deletes,
+}
+
+/// Each tool's name, the API operation it wraps, and its effect.
+const TOOLS: &[(&str, &str, Effect)] = &[
+    ("list_tasks", "listTasks", Effect::Reads),
+    ("get_task", "getTask", Effect::Reads),
+    ("get_task_history", "listTaskEvents", Effect::Reads),
+    ("create_task", "createTask", Effect::Writes),
+    ("update_task", "updateTask", Effect::Writes),
+    ("complete_task", "completeTask", Effect::Writes),
+    ("reopen_task", "reopenTask", Effect::Writes),
+    ("move_task", "moveTask", Effect::Writes),
+    ("delete_task", "deleteTask", Effect::Deletes),
+    ("list_lists", "listLists", Effect::Reads),
+    ("list_projects", "listProjects", Effect::Reads),
+    ("list_categories", "listCategories", Effect::Reads),
+];
+
+const INSTRUCTIONS: &str = "Taskdeck holds one person's to-do list. Tasks live in lists and may \
+    belong to a project and a category, all referred to by id: call list_lists, list_projects or \
+    list_categories to find them. list_tasks shows open tasks unless you ask for `done` or `all`. \
+    Due dates are plain days (YYYY-MM-DD) with no time zone; reminders (`remind_at`) are RFC 3339 \
+    instants, so convert the person's local time. Priority runs from 0 (none) to 3 (high). \
+    Ask before deleting a task.";
+
+/// The MCP server: the tools, and the database they act on.
+#[derive(Clone)]
+pub struct TaskdeckMcp {
+    db: Arc<Db>,
+    tools: Arc<Vec<Tool>>,
+    instructions: Arc<str>,
+}
+
+impl TaskdeckMcp {
+    /// Tools over `db`. `time_zone`, if known, is the person's IANA zone,
+    /// which helps an assistant turn "9am tomorrow" into a reminder.
+    pub fn new(db: Arc<Db>, time_zone: Option<&str>) -> Self {
+        let instructions = match time_zone {
+            Some(zone) => format!("{INSTRUCTIONS} The person's time zone is {zone}."),
+            None => INSTRUCTIONS.to_owned(),
+        };
+        Self {
+            db,
+            tools: Arc::new(embedded_tools()),
+            instructions: instructions.into(),
+        }
+    }
+
+    /// The HTTP service to mount at `/mcp`. Every request must already be
+    /// authenticated, with its [`Actor`] in the request's extensions.
+    pub fn service(self) -> StreamableHttpService<Self, NeverSessionManager> {
+        // Every request carries a bearer token, so the DNS-rebinding guard
+        // (a `Host` allow-list meant for unauthenticated local servers) adds
+        // nothing here, and would need the public host name configured.
+        let config = StreamableHttpServerConfig::default()
+            .with_legacy_session_mode(false)
+            .with_json_response(true)
+            .with_sse_keep_alive(None)
+            .with_max_request_body_bytes(MAX_BODY_BYTES)
+            .disable_allowed_hosts();
+        StreamableHttpService::new(
+            move || Ok(self.clone()),
+            Arc::new(NeverSessionManager::default()),
+            config,
+        )
+    }
+
+    fn call(&self, actor: &Actor, name: &str, mut args: Map<String, Value>) -> Result<Value, AppError> {
+        let db = &self.db;
+        let name_ = actor.name.as_str();
+        match name {
+            "list_tasks" => json(db.read(|c| tasks::list(c, &parse::<TaskQuery>(args)?))),
+            "get_task" => json(db.read(|c| tasks::get(c, &take_id(&mut args)?))),
+            "get_task_history" => json(db.read(|c| events::for_task(c, &take_id(&mut args)?))),
+            "create_task" => {
+                let input = parse::<NewTask>(args)?;
+                json(db.write(|w| tasks::create(w, name_, input)))
+            }
+            "update_task" => {
+                let id = take_id(&mut args)?;
+                let patch = parse::<TaskPatch>(args)?;
+                json(db.write(|w| tasks::update(w, name_, &id, patch)))
+            }
+            "complete_task" | "reopen_task" => {
+                let id = take_id(&mut args)?;
+                let status = if name == "complete_task" {
+                    TaskStatus::Done
+                } else {
+                    TaskStatus::Open
+                };
+                json(db.write(|w| tasks::set_status(w, name_, &id, status)))
+            }
+            "move_task" => {
+                let id = take_id(&mut args)?;
+                let input = parse::<MoveTask>(args)?;
+                json(db.write(|w| tasks::move_to(w, name_, &id, &input)))
+            }
+            "delete_task" => {
+                let id = take_id(&mut args)?;
+                db.write(|w| tasks::delete(w, name_, &id))?;
+                Ok(serde_json::json!({ "deleted": id }))
+            }
+            "list_lists" => json(db.read(lists::all)),
+            "list_projects" => json(db.read(projects::all)),
+            "list_categories" => json(db.read(categories::all)),
+            other => Err(AppError::BadRequest(format!("there is no tool called `{other}`"))),
+        }
+    }
+}
+
+fn json<T: Serialize>(result: Result<T, AppError>) -> Result<Value, AppError> {
+    result.map(|value| {
+        let mut value = serde_json::to_value(value).expect("API types always serialize");
+        slim(&mut value);
+        value
+    })
+}
+
+/// Fields that only matter for syncing a local copy.
+const SYNC_FIELDS: &[&str] = &["rev", "position", "deleted_at"];
+
+/// Drops sync bookkeeping and empty fields (`null`, `""`, `[]`), which an
+/// assistant doesn't need and would pay for in tokens.
+fn slim(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|key, field| {
+                let empty = match field {
+                    Value::Null => true,
+                    Value::String(s) => s.is_empty(),
+                    Value::Array(items) => items.is_empty(),
+                    _ => false,
+                };
+                !empty && !SYNC_FIELDS.contains(&key.as_str())
+            });
+            map.values_mut().for_each(slim);
+        }
+        Value::Array(items) => items.iter_mut().for_each(slim),
+        _ => {}
+    }
+}
+
+fn parse<T: DeserializeOwned>(args: Map<String, Value>) -> Result<T, AppError> {
+    serde_json::from_value(Value::Object(args))
+        .map_err(|e| AppError::BadRequest(format!("invalid arguments: {e}")))
+}
+
+fn take_id(args: &mut Map<String, Value>) -> Result<String, AppError> {
+    match args.remove("id") {
+        Some(Value::String(id)) => Ok(id),
+        _ => Err(AppError::BadRequest("`id` is required".into())),
+    }
+}
+
+impl ServerHandler for TaskdeckMcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(
+                Implementation::new("taskdeck", env!("CARGO_PKG_VERSION")).with_title("Taskdeck"),
+            )
+            .with_instructions(self.instructions.to_string())
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
+        std::future::ready(Ok(ListToolsResult {
+            tools: self.tools.as_ref().clone(),
+            ..Default::default()
+        }))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|tool| tool.name == name).cloned()
+    }
+
+    fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
+        // Tools only touch SQLite, which is synchronous, so there is nothing to await.
+        std::future::ready(self.handle_call(request, &context))
+    }
+}
+
+impl TaskdeckMcp {
+    fn handle_call(
+        &self,
+        request: CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let actor = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<Actor>())
+            .cloned()
+            .ok_or_else(|| ErrorData::internal_error("the request was not authenticated", None))?;
+        if self.get_tool(&request.name).is_none() {
+            return Err(ErrorData::invalid_params(
+                format!("unknown tool `{}`", request.name),
+                None,
+            ));
+        }
+        let args = request.arguments.unwrap_or_default();
+        let result = match self.call(&actor, &request.name, args) {
+            Ok(value) => {
+                let text = serde_json::to_string(&value).expect("JSON always serializes");
+                CallToolResult::success(vec![ContentBlock::text(text)])
+            }
+            Err(error) => {
+                if error.status().is_server_error() {
+                    tracing::error!(tool = %request.name, %error, "tool failed");
+                }
+                CallToolResult::error(vec![ContentBlock::text(describe(&error))])
+            }
+        };
+        Ok(result.into())
+    }
+}
+
+/// An error as the assistant sees it: what went wrong, without internals.
+fn describe(error: &AppError) -> String {
+    match error {
+        AppError::Validation(e) => format!("`{}` {}", e.field, e.message),
+        AppError::Database(_) | AppError::Corrupt(_) => "the server hit an internal error".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// The tools, from the generated `api/mcp-tools.json`.
+fn embedded_tools() -> Vec<Tool> {
+    serde_json::from_str(include_str!("../../../api/mcp-tools.json"))
+        .expect("api/mcp-tools.json holds valid tool definitions")
+}
+
+/// The tool definitions as JSON, exactly as checked in to `api/mcp-tools.json`.
+pub fn tools_json() -> String {
+    let mut json = serde_json::to_string_pretty(&tools()).expect("tools always serialize");
+    json.push('\n');
+    json
+}
+
+/// Builds every tool from its API operation.
+fn tools() -> Vec<Tool> {
+    let document = serde_json::to_value(ApiDoc::openapi()).expect("the OpenAPI document always serializes");
+    TOOLS
+        .iter()
+        .map(|&(name, operation_id, effect)| {
+            let (description, schema) = operation_schema(&document, operation_id);
+            let annotations = match effect {
+                Effect::Reads => ToolAnnotations::new().read_only(true),
+                Effect::Writes => ToolAnnotations::new().read_only(false).destructive(false),
+                Effect::Deletes => ToolAnnotations::new().read_only(false).destructive(true),
+            }
+            .open_world(false);
+            Tool::new(name, description, Arc::new(schema)).with_annotations(annotations)
+        })
+        .collect()
+}
+
+/// The description and input schema of the operation `operation_id`: its
+/// path and query parameters, plus the fields of its JSON body, as one object.
+fn operation_schema(document: &Value, operation_id: &str) -> (String, JsonObject) {
+    let operation = document["paths"]
+        .as_object()
+        .into_iter()
+        .flat_map(|paths| paths.values())
+        .filter_map(Value::as_object)
+        .flat_map(|item| item.values())
+        .find(|op| op["operationId"] == operation_id)
+        .unwrap_or_else(|| panic!("no operation `{operation_id}` in the OpenAPI document"));
+
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for param in operation["parameters"].as_array().into_iter().flatten() {
+        let name = param["name"].as_str().expect("parameters have names").to_owned();
+        let mut schema = inline(document, &param["schema"]);
+        if let (Some(fields), Some(text)) = (schema.as_object_mut(), param["description"].as_str()) {
+            fields.insert("description".into(), text.into());
+        }
+        if param["required"] == true {
+            required.push(Value::String(name.clone()));
+        }
+        properties.insert(name, schema);
+    }
+    let body = &operation["requestBody"]["content"]["application/json"]["schema"];
+    if !body.is_null() {
+        let body = inline(document, body);
+        for (name, schema) in body["properties"].as_object().into_iter().flatten() {
+            assert!(
+                properties.insert(name.clone(), schema.clone()).is_none(),
+                "`{operation_id}` has a body field and a parameter both called `{name}`"
+            );
+        }
+        required.extend(body["required"].as_array().into_iter().flatten().cloned());
+    }
+
+    let mut schema = Map::new();
+    schema.insert("type".into(), "object".into());
+    schema.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        schema.insert("required".into(), Value::Array(required));
+    }
+    // The REST wording about curation and sync means nothing to an assistant.
+    if operation_id == "createTask" {
+        let description = "Creates a task. A top-level task goes first in its list (the first list \
+            if none is given); a subtask goes last under its parent.";
+        return (description.to_owned(), schema);
+    }
+    let summary = operation["summary"].as_str().unwrap_or_default();
+    let description = match operation["description"].as_str() {
+        Some(more) if !more.is_empty() => format!("{summary}\n\n{more}"),
+        _ => summary.to_owned(),
+    };
+    (description.replace('\n', " ").replace("  ", "\n\n"), schema)
+}
+
+/// `value` with every `$ref` to a component schema replaced by the schema
+/// itself, so a tool's input schema stands alone.
+fn inline(document: &Value, value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(target)) = map.get("$ref") {
+                let pointer = target.strip_prefix('#').expect("only local references");
+                let mut resolved = inline(document, document.pointer(pointer).expect("references resolve"));
+                // Keep what sits beside the reference, such as a description.
+                if let Some(fields) = resolved.as_object_mut() {
+                    for (key, extra) in map.iter().filter(|(key, _)| *key != "$ref") {
+                        fields.insert(key.clone(), inline(document, extra));
+                    }
+                }
+                return resolved;
+            }
+            Value::Object(
+                map.iter()
+                    .map(|(key, v)| (key.clone(), inline(document, v)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|item| inline(document, item)).collect()),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_leave_out_sync_fields_and_empty_values() {
+        let mut value = serde_json::json!([{
+            "id": "t1", "title": "Call", "notes": "", "tags": [], "due_date": null,
+            "rev": 7, "position": 3, "deleted_at": null, "priority": 0,
+        }]);
+        slim(&mut value);
+        assert_eq!(
+            value,
+            serde_json::json!([{ "id": "t1", "title": "Call", "priority": 0 }])
+        );
+    }
+
+    #[test]
+    fn every_tool_has_a_self_contained_schema() {
+        let tools = tools();
+        assert_eq!(
+            tools,
+            embedded_tools(),
+            "api/mcp-tools.json is out of date; see tests/openapi.rs"
+        );
+        assert_eq!(tools.len(), TOOLS.len());
+        for tool in &tools {
+            let schema = serde_json::to_string(&tool.input_schema).unwrap();
+            assert!(!schema.contains("$ref"), "{} still has a reference", tool.name);
+            assert!(
+                tool.description.as_deref().is_some_and(|d| !d.is_empty()),
+                "{} has no description",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn schemas_combine_parameters_and_body() {
+        let tools = tools();
+        let schema = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .input_schema
+                .clone()
+        };
+
+        let update = schema("update_task");
+        assert_eq!(update["required"], serde_json::json!(["id"]));
+        assert!(update["properties"]["title"].is_object());
+        assert!(update["properties"]["due_date"].is_object());
+
+        let create = schema("create_task");
+        assert_eq!(create["required"], serde_json::json!(["title"]));
+
+        let list = schema("list_tasks");
+        assert!(
+            list["properties"]["status"]["enum"].is_array(),
+            "enums are inlined"
+        );
+        assert!(list.get("required").is_none());
+    }
+}

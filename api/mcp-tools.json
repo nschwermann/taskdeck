@@ -1,0 +1,437 @@
+[
+  {
+    "name": "list_tasks",
+    "description": "Tasks matching the filters, in display order: by list, each top-level task followed by its subtasks.",
+    "inputSchema": {
+      "properties": {
+        "category_id": {
+          "description": "Only tasks in this category.",
+          "type": "string"
+        },
+        "due_by": {
+          "description": "Only tasks due on or before this date (overdue and today, say).",
+          "example": "2026-12-24",
+          "format": "date",
+          "type": "string"
+        },
+        "external_id": {
+          "description": "Only the task with this external id.",
+          "type": "string"
+        },
+        "list_id": {
+          "description": "Only tasks in this list.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "Only tasks in this project.",
+          "type": "string"
+        },
+        "status": {
+          "description": "`open` (the default), `done` or `all`.",
+          "enum": [
+            "open",
+            "done",
+            "all"
+          ],
+          "type": "string"
+        },
+        "tag": {
+          "description": "Only tasks carrying this tag.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_task",
+    "description": "One task.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_task_history",
+    "description": "A task's history, oldest first.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_task",
+    "description": "Creates a task. A top-level task goes first in its list (the first list if none is given); a subtask goes last under its parent.",
+    "inputSchema": {
+      "properties": {
+        "category_id": {
+          "description": "The task's category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_date": {
+          "description": "The day the task is due.",
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_time": {
+          "description": "The local time of day it is due. Requires `due_date`.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "external_id": {
+          "description": "An id from the system the task is imported from. Must be unique.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "list_id": {
+          "description": "The list to add to. Defaults to the parent's list, or else the first list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "Free-form notes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_id": {
+          "description": "Makes the task a subtask of this top-level task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "description": "0 (none, the default) to 3 (high).",
+          "format": "int32",
+          "maximum": 3,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project_id": {
+          "description": "The task's project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remind_at": {
+          "description": "When to remind the person.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Free tags. Duplicates are dropped.",
+          "items": {
+            "description": "A lowercase kebab-case identifier such as `side-project` or `q3`.\n\nSlugs name projects, categories and free tags. They are what people type in\nquick add (`#proj/side-project`) and what agents pass on the command line,\nso they are restricted to `a-z`, `0-9` and single inner hyphens.",
+            "example": "side-project",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "A short title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "update_task",
+    "description": "Changes some of a task's fields. Absent fields are left alone, and `null` clears a nullable field.",
+    "inputSchema": {
+      "properties": {
+        "category_id": {
+          "description": "A new category, or `null` to clear it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_date": {
+          "description": "A new due date, or `null` to clear it (which also clears `due_time`).",
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_time": {
+          "description": "A new due time, or `null` to clear it.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        },
+        "notes": {
+          "description": "New notes; an empty string clears them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "description": "A new priority, 0 to 3.",
+          "format": "int32",
+          "maximum": 3,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project_id": {
+          "description": "A new project, or `null` to clear it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remind_at": {
+          "description": "A new reminder, or `null` to clear it.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "The complete new set of tags (replaces the old set).",
+          "items": {
+            "description": "A lowercase kebab-case identifier such as `side-project` or `q3`.\n\nSlugs name projects, categories and free tags. They are what people type in\nquick add (`#proj/side-project`) and what agents pass on the command line,\nso they are restricted to `a-z`, `0-9` and single inner hyphens.",
+            "example": "side-project",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "A new title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "complete_task",
+    "description": "Marks a task done. Completing a done task changes nothing.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "reopen_task",
+    "description": "Marks a done task open again.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "move_task",
+    "description": "Moves a task to another list, under another parent, or after another sibling. Subtasks follow their parent to a new list.",
+    "inputSchema": {
+      "properties": {
+        "after": {
+          "description": "The sibling to place the task directly after. Absent or `null` places\nit first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        },
+        "list_id": {
+          "description": "The destination list. Defaults to the task's current list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_id": {
+          "description": "The destination parent, making the task a subtask. Absent or `null`\nmakes it a top-level task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_task",
+    "description": "Deletes a task and its subtasks.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_lists",
+    "description": "Every list, in order.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_projects",
+    "description": "Every project, by slug. Archived projects are included.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_categories",
+    "description": "Every category, by slug.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

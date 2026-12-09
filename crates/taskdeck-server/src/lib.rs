@@ -5,6 +5,8 @@
 //! * [`openapi`] describes the API, generated from the handlers.
 //! * [`backup`] snapshots the database to an S3-compatible bucket and restores it.
 //! * [`curator`] has Claude tidy tasks people add from their devices.
+//! * [`mcp`] offers the tasks as tools to AI assistants, at `/mcp`.
+//! * [`oauth`] signs MCP clients in, with Google as the identity provider.
 //!
 //! The binary (`main.rs`) adds the command line: `serve`, `token …`,
 //! `backup …` and `openapi`.
@@ -16,7 +18,9 @@ pub mod db;
 pub mod error;
 mod hex;
 pub mod http;
+pub mod mcp;
+pub mod oauth;
 pub mod openapi;
 
-/// Sent with every outbound request: backups and the curator.
+/// Sent with every outbound request: backups, the curator and sign-ins.
 const USER_AGENT: &str = concat!("taskdeck-server/", env!("CARGO_PKG_VERSION"));

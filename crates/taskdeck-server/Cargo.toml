@@ -17,9 +17,11 @@ getrandom.workspace = true
 hmac.workspace = true
 # The container has no zoneinfo, so the time zone database is built in.
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+rmcp.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_urlencoded.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

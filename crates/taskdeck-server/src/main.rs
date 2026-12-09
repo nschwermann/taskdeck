@@ -1,4 +1,5 @@
-//! `taskdeck-server`: run the API, manage tokens, or print the OpenAPI document.
+//! `taskdeck-server`: run the API, manage tokens and OAuth grants, or print the
+//! OpenAPI document.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,11 @@ use taskdeck_server::backup::{self, BackupConfig, Backups};
 use taskdeck_server::curator::claude::Claude;
 use taskdeck_server::curator::{Curator, CuratorConfig};
 use taskdeck_server::db::Db;
+use taskdeck_server::db::oauth as grants;
 use taskdeck_server::db::tokens::{self, TokenKind};
 use taskdeck_server::http::{self, AppState};
-use taskdeck_server::{config, openapi};
+use taskdeck_server::oauth::{HttpUpstream, OAuth, OAuthConfig};
+use taskdeck_server::{config, mcp, openapi};
 
 #[derive(Parser)]
 #[command(version, about = "The Taskdeck API server")]
@@ -38,6 +41,11 @@ enum Command {
         #[command(subcommand)]
         action: TokenAction,
     },
+    /// List or revoke the MCP clients people have signed in with OAuth.
+    Oauth {
+        #[command(subcommand)]
+        action: OauthAction,
+    },
     /// Back up or restore the database (needs `TASKDECK_BACKUP_*`).
     Backup {
         #[command(subcommand)]
@@ -45,6 +53,8 @@ enum Command {
     },
     /// Print the OpenAPI document (YAML).
     Openapi,
+    /// Print the MCP tool definitions (JSON), generated from the OpenAPI document.
+    McpTools,
 }
 
 #[derive(Subcommand)]
@@ -60,6 +70,17 @@ enum BackupAction {
         /// Replace an existing database.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum OauthAction {
+    /// List grants, newest first (never their tokens).
+    List,
+    /// Revoke a grant and its tokens; the client must sign in again.
+    Revoke {
+        /// The grant's id, or its first few characters.
+        id: String,
     },
 }
 
@@ -110,6 +131,10 @@ fn run(cli: Cli) -> Result<(), String> {
             print!("{}", openapi::yaml());
             Ok(())
         }
+        Command::McpTools => {
+            print!("{}", mcp::tools_json());
+            Ok(())
+        }
         Command::Backup { action } => {
             let config = backup_config.ok_or(
                 "backups are off: set TASKDECK_BACKUP_BUCKET and the other TASKDECK_BACKUP_* variables",
@@ -124,10 +149,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 None => None,
             };
             let curator = CuratorConfig::from_env().map_err(|e| e.to_string())?;
+            let oauth = OAuthConfig::from_env()?;
             let db = open(&cli.db)?;
-            serve(db, &cli.db, addr, backups, curator).map_err(|e| e.to_string())
+            serve(db, &cli.db, addr, backups, curator, oauth).map_err(|e| e.to_string())
         }
         Command::Token { action } => manage_tokens(&open(&cli.db)?, action).map_err(|e| e.to_string()),
+        Command::Oauth { action } => manage_grants(&open(&cli.db)?, action).map_err(|e| e.to_string()),
     }
 }
 
@@ -226,6 +253,33 @@ fn manage_tokens(db: &Db, action: TokenAction) -> taskdeck_server::error::AppRes
     Ok(())
 }
 
+fn manage_grants(db: &Db, action: OauthAction) -> taskdeck_server::error::AppResult<()> {
+    match action {
+        OauthAction::List => {
+            for grant in db.read(grants::all)? {
+                let state = match (&grant.revoked_at, &grant.last_used_at) {
+                    (Some(at), _) => format!("revoked {at}"),
+                    (None, Some(at)) => format!("last used {at}"),
+                    (None, None) => "never used".to_owned(),
+                };
+                println!(
+                    "{}  {:<20} {:<28} created {}  {state}\n          {}",
+                    &grant.id[..8.min(grant.id.len())],
+                    grant.client_name,
+                    grant.subject,
+                    grant.created_at,
+                    grant.client_id
+                );
+            }
+        }
+        OauthAction::Revoke { id } => {
+            let grant = db.write(|w| grants::revoke(w, &id))?;
+            eprintln!("Revoked {} ({}).", grant.client_name, grant.id);
+        }
+    }
+    Ok(())
+}
+
 /// Serves the API on a single-threaded runtime until SIGINT or SIGTERM,
 /// backing up in the background if `backups` is set and tidying new tasks if
 /// `curator` is.
@@ -239,6 +293,7 @@ fn serve(
     addr: SocketAddr,
     backups: Option<(Backups, std::time::Duration)>,
     curator: Option<CuratorConfig>,
+    oauth: Option<OAuthConfig>,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -246,6 +301,14 @@ fn serve(
         .build()?;
     runtime.block_on(async {
         let mut state = AppState::new(db);
+        if let Ok(zone) = std::env::var("TASKDECK_TIME_ZONE") {
+            state = state.with_time_zone(zone);
+        }
+        if let Some(config) = oauth {
+            tracing::info!(public_url = %config.public_url, allowed = config.allowed_emails.len(), "OAuth on");
+            let upstream = Arc::new(HttpUpstream::new(&config));
+            state = state.with_oauth(OAuth::new(config, upstream));
+        }
         if let Some(config) = curator {
             tracing::info!(model = %config.model, time_zone = ?config.time_zone.iana_name(), "curator on");
             let model = Arc::new(Claude::new(&config));

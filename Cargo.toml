@@ -13,7 +13,7 @@ repository = "https://github.com/nschwermann/taskdeck"
 taskdeck-core = { path = "crates/taskdeck-core" }
 taskdeck-server = { path = "crates/taskdeck-server" }
 
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "macros"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "form", "tokio", "macros"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -21,10 +21,13 @@ getrandom = "0.3"
 hmac = "0.12"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 http-body-util = "0.1"
+# The official MCP SDK: only the server and its streamable HTTP transport.
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_urlencoded = "0.7"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "net", "macros", "signal", "sync", "time"] }

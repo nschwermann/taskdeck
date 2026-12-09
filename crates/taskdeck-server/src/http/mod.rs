@@ -4,6 +4,9 @@
 //! [`crate::db`] inside [`Db::read`] or [`Db::write`], and wraps the result.
 //! The rules live in `db`, and the types in `taskdeck_core::api`.
 //!
+//! `/mcp` (see [`crate::mcp`]) and, when OAuth is configured, the OAuth
+//! endpoints (see [`crate::oauth`]) sit beside `/v1`.
+//!
 //! Handlers call SQLite synchronously on the runtime's only thread. For one
 //! person's data a query takes microseconds, so that beats handing it to a
 //! blocking thread pool, which would cost memory for no gain.
@@ -30,6 +33,8 @@ pub use self::auth::AuthedActor;
 use crate::curator::Curator;
 use crate::db::Db;
 use crate::error::AppError;
+use crate::mcp::TaskdeckMcp;
+use crate::oauth::{self, OAuth};
 
 /// What every handler can reach.
 #[derive(Clone)]
@@ -38,6 +43,10 @@ pub struct AppState {
     pub db: Arc<Db>,
     /// Tidies new tasks from devices, if it's on.
     pub curator: Option<Curator>,
+    /// Signs MCP clients in, if it's configured.
+    pub oauth: Option<Arc<OAuth>>,
+    /// The person's IANA time zone, if known, for the MCP tools' instructions.
+    pub time_zone: Option<String>,
 }
 
 impl AppState {
@@ -46,6 +55,8 @@ impl AppState {
         Self {
             db: Arc::new(db),
             curator: None,
+            oauth: None,
+            time_zone: None,
         }
     }
 
@@ -57,12 +68,34 @@ impl AppState {
             ..self
         }
     }
+
+    /// Lets MCP clients sign in through `oauth`.
+    #[must_use]
+    pub fn with_oauth(self, oauth: OAuth) -> Self {
+        Self {
+            oauth: Some(Arc::new(oauth)),
+            ..self
+        }
+    }
+
+    /// Tells MCP clients the person's time zone.
+    #[must_use]
+    pub fn with_time_zone(self, zone: impl Into<String>) -> Self {
+        Self {
+            time_zone: Some(zone.into()),
+            ..self
+        }
+    }
 }
 
 /// The largest request body the API accepts.
 const MAX_BODY_BYTES: usize = 128 * 1024;
 
-/// Builds the whole application: `/healthz` plus the authenticated `/v1` API.
+/// The largest form the OAuth endpoints accept.
+const MAX_FORM_BYTES: usize = 16 * 1024;
+
+/// Builds the whole application: `/healthz`, the authenticated `/v1` API and
+/// `/mcp`, and the OAuth endpoints if OAuth is configured.
 pub fn router(state: AppState) -> Router {
     let v1 = Router::new()
         .route("/lists", get(lists::all).post(lists::create))
@@ -99,10 +132,39 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_token));
 
-    Router::new()
+    let mcp = TaskdeckMcp::new(Arc::clone(&state.db), state.time_zone.as_deref());
+    let mcp = Router::new()
+        .route_service("/mcp", mcp.service())
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_mcp_token,
+        ));
+
+    let mut app = Router::new()
         .route("/healthz", get(health))
         .nest("/v1", v1)
-        .fallback(|| async { AppError::NotFound("route") })
+        .merge(mcp);
+    if state.oauth.is_some() {
+        let sign_in = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(oauth::resource_metadata),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(oauth::resource_metadata),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(oauth::server_metadata),
+            )
+            .route("/oauth/authorize", get(oauth::authorize).post(oauth::decide))
+            .route("/oauth/google/callback", get(oauth::google_callback))
+            .route("/oauth/token", post(oauth::token))
+            .layer(DefaultBodyLimit::max(MAX_FORM_BYTES));
+        app = app.merge(sign_in);
+    }
+    app.fallback(|| async { AppError::NotFound("route") })
         .layer(middleware::from_fn(log_request))
         .with_state(state)
 }

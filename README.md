@@ -1,8 +1,8 @@
 # Taskdeck
 
-A self-hosted task system for one person and their coding agents. A tiny Rust server keeps the tasks. Native apps for macOS and iOS let you work with them, and a CLI lets agents read and write them under their own identity. Next up: one click to hand a task to a Claude agent in [Herdr](https://herdr.dev).
+A self-hosted task system for one person and their coding agents. A tiny Rust server keeps the tasks. Native apps for macOS and iOS let you work with them, a CLI lets agents read and write them under their own identity, and an MCP endpoint lets AI assistants such as Claude do the same. Next up: one click to hand a task to a Claude agent in [Herdr](https://herdr.dev).
 
-> **Status:** early. The server is deployed with off-site backups. The CLI and agent skill work, and the first Mac and iOS apps sync, edit and fire reminders. Launch agent and polish come next. See [the roadmap](#roadmap).
+> **Status:** early. The server is deployed with off-site backups. The CLI and agent skill work, and the first Mac and iOS apps sync, edit and fire reminders. An MCP endpoint lets assistants such as Claude in. Launch agent and polish come next. See [the roadmap](#roadmap).
 
 ## Why
 
@@ -16,6 +16,7 @@ flowchart LR
         mac["Taskdeck for macOS<br/>(SwiftUI)"]
         ios["Taskdeck for iOS<br/>(SwiftUI)"]
         cli["taskdeck CLI<br/>(people and agents)"]
+        assistant["AI assistants<br/>(MCP clients)"]
     end
     kit["TaskdeckKit<br/>generated client · sync · local store"]
     server["taskdeck-server<br/>Rust · axum · SQLite"]
@@ -25,6 +26,8 @@ flowchart LR
     ios --> kit
     kit -- "HTTPS + bearer token" --> server
     cli -- "HTTPS + bearer token" --> server
+    assistant -- "MCP + OAuth" --> server
+    server -. "sign in" .-> google["Google"]
     server -. generates .-> spec
     spec -. generates .-> kit
     server -. "optional: tidy new tasks" .-> claude["Claude API"]
@@ -33,9 +36,9 @@ flowchart LR
 | Part | Path | What it is |
 | --- | --- | --- |
 | `taskdeck-core` | [`crates/taskdeck-core`](crates/taskdeck-core) | Domain types and rules with no I/O: validated slugs, dates and colours, sibling ordering, and the API's wire types. |
-| `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus token management, off-site backups and an optional curator that has Claude tidy new tasks. |
+| `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus an MCP endpoint with OAuth sign-in, token management, off-site backups and an optional curator that has Claude tidy new tasks. |
 | `taskdeck-cli` | [`crates/taskdeck-cli`](crates/taskdeck-cli) | The `taskdeck` command, for people and agents. |
-| OpenAPI contract | [`api/openapi.yaml`](api/openapi.yaml) | Generated from the server's code. A test fails if it drifts. |
+| OpenAPI contract | [`api/openapi.yaml`](api/openapi.yaml) | Generated from the server's code. A test fails if it drifts. The MCP tools ([`api/mcp-tools.json`](api/mcp-tools.json)) are generated from it the same way. |
 | TaskdeckKit | [`apple/TaskdeckKit`](apple/TaskdeckKit) | Swift package: the client generated from the contract at build time, the sync engine, the local store and app state. |
 | Apps | [`apple/Taskdeck`](apple/Taskdeck) | SwiftUI apps for macOS (with a menu bar extra) and iOS, sharing most of their views. |
 | Agent skill | [`skills/taskdeck`](skills/taskdeck) | Teaches a coding agent to manage your to-dos with the CLI. |
@@ -129,6 +132,31 @@ taskdeck-server token revoke mac
 
 Each token's name is recorded as the actor on everything it does, so a task's history shows whether you or an agent made a change. Only a SHA-256 hash of each secret is stored.
 
+### MCP for AI assistants
+
+`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has twelve tools: list, get, create, update, complete, reopen, move and delete tasks, see a task's history, and list your lists, projects and categories. Changes are recorded under the client's name.
+
+Clients sign in with OAuth, and you sign in with Google. To turn it on:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), create an OAuth client of type **Web application** with the redirect URI `https://<your server>/oauth/google/callback`. Its consent screen needs only the `email` scope.
+2. Set the variables below and redeploy.
+3. In Claude, add a custom connector with the URL `https://<your server>/mcp`. Claude finds the sign-in on its own: you approve Claude on Taskdeck's consent page, then sign in with Google. Claude Code works the same way: `claude mcp add --transport http taskdeck https://<your server>/mcp`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TASKDECK_GOOGLE_CLIENT_ID` | — | The Google OAuth client id. Setting it turns OAuth on. |
+| `TASKDECK_GOOGLE_CLIENT_SECRET` | — | Its secret. |
+| `TASKDECK_PUBLIC_URL` | — | The server's public origin, e.g. `https://tasks.example.com`. Tokens are issued for `<this>/mcp`. |
+| `TASKDECK_OAUTH_ALLOWED_EMAILS` | — | The Google accounts that may approve clients, comma-separated. |
+| `TASKDECK_OAUTH_CLIENTS` | Claude and Claude Code | The MCP clients that may sign in: their metadata document URLs, comma-separated, or `*` for any. |
+
+```sh
+taskdeck-server oauth list            # clients you've approved
+taskdeck-server oauth revoke 0193ab12 # sign one out (its id, or the first few characters)
+```
+
+Without OAuth, `/mcp` still accepts an API token as `Authorization: Bearer <token>`, for clients that let you set a header.
+
 ## The `taskdeck` CLI
 
 `taskdeck` reads and writes tasks from a terminal. It is built for people and for coding agents, and every command takes `--json`, which prints the API's own objects.
@@ -213,6 +241,8 @@ Measured with `docker stats` on the release image (arm64, SQLite page cache capp
 | After creating 500 tasks | 2.2 MiB |
 | After 300 full-list reads and a full sync of those 500 tasks | 2.0 MiB |
 | Backups on: idle, then just after an upload to R2 | 1.9 MiB, then 2.2 MiB |
+| With MCP: idle | 1.4 MiB |
+| With MCP: after 100 creates and 100 full-list reads (600 tasks) over `/mcp` | 2.6 MiB |
 
 The memory stays this low by design. One OS thread runs everything, and one SQLite connection with a small, fixed page cache does all the I/O. There are no sidecars, and backups run inside the process.
 
@@ -222,7 +252,8 @@ The memory stays this low by design. One OS thread runs everything, and one SQLi
 cargo test --workspace                                  # unit and API tests
 cargo clippy --workspace --all-targets -- -D warnings  # lints (pedantic)
 cargo fmt --all
-cargo run -p taskdeck-server -- openapi > api/openapi.yaml  # after changing the API
+cargo run -p taskdeck-server -- openapi > api/openapi.yaml  # after changing the API,
+cargo run -p taskdeck-server -- mcp-tools > api/mcp-tools.json  # and then the MCP tools
 make -C apple test                                      # TaskdeckKit (Swift)
 ```
 
@@ -231,9 +262,10 @@ make -C apple test                                      # TaskdeckKit (Swift)
 1. ✅ **Server core:** schema, CRUD, sync feed, tokens, OpenAPI, tests, container.
 2. ✅ **CLI, agent skill and deploy:** `taskdeck` for the terminal and for agents, backups to S3-compatible storage, and the Railway deploy.
 3. ✅ **TaskdeckKit and the Mac app:** the generated Swift client, the sync engine and local store, and the main window.
-4. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
-5. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
-6. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.
+4. ✅ **Remote MCP server:** an `/mcp` endpoint, so AI assistants such as Claude can read and edit tasks over the Model Context Protocol. Clients sign in with OAuth, and the server hands the login itself to Google.
+5. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
+6. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
+7. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.
 
 ## Security
 
