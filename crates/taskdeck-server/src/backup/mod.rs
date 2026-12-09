@@ -334,9 +334,10 @@ fn check_database(path: &Path) -> Result<(), String> {
     if integrity != "ok" {
         return Err(format!("integrity check failed: {integrity}"));
     }
-    let version: usize = conn
+    let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
+    let version = usize::try_from(version).unwrap_or(usize::MAX);
     match version {
         0 => Err("it has no Taskdeck schema".into()),
         v if v > crate::db::SCHEMA_VERSION => Err(format!(

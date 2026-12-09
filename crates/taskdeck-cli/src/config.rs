@@ -164,6 +164,7 @@ fn keychain_token() -> Result<Option<String>, CliError> {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::unnecessary_wraps)] // same signature as the macOS version
 fn keychain_token() -> Result<Option<String>, CliError> {
     // The Keychain is macOS-only; elsewhere the token comes from TASKDECK_TOKEN.
     Ok(None)

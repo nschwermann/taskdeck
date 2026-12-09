@@ -83,13 +83,14 @@ impl Db {
     }
 
     fn migrate(conn: &mut Connection) -> AppResult<()> {
-        let applied: usize = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+        let applied: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let applied = usize::try_from(applied).unwrap_or(usize::MAX);
+        for (version, sql) in (1u32..).zip(MIGRATIONS).skip(applied) {
             let tx = conn.transaction()?;
             tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", index + 1)?;
+            tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
-            tracing::info!(version = index + 1, "applied migration");
+            tracing::info!(version, "applied migration");
         }
         Ok(())
     }
