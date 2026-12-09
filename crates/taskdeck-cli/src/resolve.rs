@@ -142,6 +142,7 @@ pub(crate) mod tests {
             due_date: None,
             due_time: None,
             remind_at: None,
+            remind_before: None,
             recurrence: None,
             next_due_date: None,
             priority: 0,

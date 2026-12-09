@@ -20,7 +20,13 @@ struct TaskEdit: Equatable {
         if new.dueDate != old.dueDate { patch.dueDate = Self.field(new.dueDate?.description) }
         // The server clears the time along with the date.
         if new.dueTime != old.dueTime, new.dueDate != nil { patch.dueTime = Self.field(new.dueTime?.description) }
-        if new.remindAt != old.remindAt { patch.remindAt = Self.field(new.remindAt) }
+        // A relative reminder is sent as minutes and the server works out the
+        // instant; a fixed one (or none) as the instant.
+        if let minutes = new.remindBefore {
+            if minutes != old.remindBefore { patch.remindBefore = .set(minutes) }
+        } else if new.remindAt != old.remindAt || old.remindBefore != nil {
+            patch.remindAt = Self.field(new.remindAt)
+        }
         if new.priority != old.priority { patch.priority = Int32(new.priority) }
         if new.categoryID != old.categoryID { patch.categoryId = Self.field(new.categoryID) }
         if new.projectID != old.projectID { patch.projectId = Self.field(new.projectID) }

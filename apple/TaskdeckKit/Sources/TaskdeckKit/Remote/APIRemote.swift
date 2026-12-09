@@ -177,6 +177,7 @@ extension TaskItem {
             dueDate: try task.dueDate.map(Self.parse(DueDate.init)),
             dueTime: try task.dueTime.map(Self.parse(DueTime.init)),
             remindAt: task.remindAt,
+            remindBefore: task.remindBefore.map(Int.init),
             priority: Int(task.priority),
             categoryID: task.categoryId,
             projectID: task.projectId,

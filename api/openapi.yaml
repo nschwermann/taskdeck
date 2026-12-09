@@ -1626,7 +1626,19 @@ components:
           - string
           - 'null'
           format: date-time
-          description: When to remind the person.
+          description: When to remind the person, as a fixed instant.
+        remind_before:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: |-
+            Remind this many minutes before the due time instead: 0 is at the due
+            time, at most 40320 (four weeks). Needs `due_time`. Leave out for the
+            default, which reminds at the due time of a task that has one (unless
+            `remind_at` is given); `null` means no reminder.
+          maximum: 40320
+          minimum: 0
         tags:
           type:
           - array
@@ -1895,6 +1907,17 @@ components:
           - 'null'
           format: date-time
           description: When to remind the person, as an instant.
+        remind_before:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: |-
+            How many minutes before the due time the reminder goes off (0 is at
+            the due time). While this is set, the server keeps `remind_at` in step
+            as the due date and time change. `null` for a fixed reminder or none.
+          maximum: 40320
+          minimum: 0
         rev:
           type: integer
           format: int64
@@ -1996,7 +2019,20 @@ components:
           - string
           - 'null'
           format: date-time
-          description: A new reminder, or `null` to clear it.
+          description: |-
+            A new fixed reminder, which replaces a relative one, or `null` to clear
+            the reminder.
+        remind_before:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: |-
+            Remind this many minutes before the due time (see `NewTask`), or `null`
+            to clear the reminder. A task that gains a due time, with no reminder
+            and none in the patch, is reminded at that time.
+          maximum: 40320
+          minimum: 0
         tags:
           type:
           - array

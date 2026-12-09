@@ -57,6 +57,8 @@ The curator's edits are recorded under the actor `curator`. When it rewrites a t
 
 Two features share one idea: dates are plain calendar days and times are local wall-clock times, so "09:00" means 9am wherever the person is and a daylight-saving change can't move anything by an hour. The server needs a time zone (`TASKDECK_TIME_ZONE`) only to know what "today" is and to move a reminder, which is an instant.
 
+A reminder is either fixed (`remind_at` alone) or relative (`remind_before`, minutes before the due time). For a relative one the server keeps `remind_at` in step whenever the due date or time changes, so devices only ever schedule `remind_at`. A task that gets a due time, with no reminder and none asked for, is reminded at that time; one that loses its due time loses a relative reminder.
+
 **Repeating tasks** ([`recurrence.rs`](../crates/taskdeck-core/src/recurrence.rs), `advance` in [`db/tasks.rs`](../crates/taskdeck-server/src/db/tasks.rs)).
 
 - **One row per series.** Completing a repeating task keeps it open and moves its `due_date` to the next occurrence: the first after both the old due date and today, so finishing early waits for the next slot and finishing late doesn't land on a day already gone. An `after done` rule counts from today instead. The reminder moves by the same number of days at the same local clock time, and subtasks reopen and move along. The alternatives were rejected: pre-made instances need a horizon and rewrite future rows on every rule change, and occurrences computed on read need somewhere to store each one's done state, plus a copy of the rule logic in every offline client.

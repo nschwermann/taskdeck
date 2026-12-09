@@ -66,40 +66,34 @@ struct TaskDetailView: View {
                     task.wrappedValue.dueDate = on ? DueDate(.now) : nil
                     // The server ends the series along with the date.
                     if !on { task.wrappedValue.dueTime = nil; task.wrappedValue.recurrence = nil }
+                    task.wrappedValue.followDueTime()
                 }
             ))
             if let due = task.wrappedValue.dueDate {
                 DatePicker("Date", selection: Binding(
                     get: { due.startOfDay() },
-                    set: { task.wrappedValue.dueDate = DueDate($0) }
+                    set: { task.wrappedValue.dueDate = DueDate($0); task.wrappedValue.followDueTime() }
                 ), displayedComponents: .date)
                 Toggle("Time", isOn: Binding(
                     get: { task.wrappedValue.dueTime != nil },
-                    set: { task.wrappedValue.dueTime = $0 ? DueTime(hour: 9, minute: 0) : nil }
+                    set: { on in
+                        task.wrappedValue.dueTime = on ? DueTime(hour: 9, minute: 0) : nil
+                        // Like the server: a task that gains a time is reminded at it.
+                        if on, task.wrappedValue.remindAt == nil { task.wrappedValue.remindBefore = 0 }
+                        task.wrappedValue.followDueTime()
+                    }
                 ))
                 if let time = task.wrappedValue.dueTime {
                     DatePicker("At", selection: Binding(
                         get: { due.at(time) },
-                        set: { task.wrappedValue.dueTime = DueTime($0) }
+                        set: { task.wrappedValue.dueTime = DueTime($0); task.wrappedValue.followDueTime() }
                     ), displayedComponents: .hourAndMinute)
                 }
             }
             if task.wrappedValue.parentID == nil {
                 repeatPicker(task)
             }
-            Toggle("Remind me", isOn: Binding(
-                get: { task.wrappedValue.remindAt != nil },
-                set: { task.wrappedValue.remindAt = $0 ? defaultReminder(for: task.wrappedValue) : nil }
-            ))
-            if let remindAt = task.wrappedValue.remindAt {
-                DatePicker("Remind at", selection: Binding(
-                    get: { remindAt },
-                    set: { task.wrappedValue.remindAt = $0 }
-                ))
-                if remindAt < .now && !task.wrappedValue.isDone {
-                    Text("This time has passed.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            reminderPicker(task)
         }
 
         Section("Details") {
@@ -204,6 +198,52 @@ struct TaskDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func reminderPicker(_ task: Binding<TaskItem>) -> some View {
+        let item = task.wrappedValue
+        Picker("Reminder", selection: Binding<ReminderChoice>(
+            get: {
+                if let minutes = item.remindBefore { return .before(minutes) }
+                return item.remindAt == nil ? .none : .custom
+            },
+            set: { choice in
+                switch choice {
+                case .none:
+                    task.wrappedValue.remindBefore = nil
+                    task.wrappedValue.remindAt = nil
+                case .before(let minutes):
+                    task.wrappedValue.remindBefore = minutes
+                    task.wrappedValue.followDueTime()
+                case .custom:
+                    let start = item.remindAt ?? defaultReminder(for: item)
+                    task.wrappedValue.remindBefore = nil
+                    task.wrappedValue.remindAt = start
+                }
+            }
+        )) {
+            Text("None").tag(ReminderChoice.none)
+            if item.dueTime != nil {
+                ForEach(ReminderOption.presets, id: \.self) {
+                    Text(ReminderOption.label(minutes: $0)).tag(ReminderChoice.before($0))
+                }
+                if let minutes = item.remindBefore, !ReminderOption.presets.contains(minutes) {
+                    Text(ReminderOption.label(minutes: minutes)).tag(ReminderChoice.before(minutes))
+                }
+            }
+            Text("Custom…").tag(ReminderChoice.custom)
+        }
+        if item.remindBefore == nil, let remindAt = item.remindAt {
+            DatePicker("Remind at", selection: Binding(
+                get: { remindAt },
+                set: { task.wrappedValue.remindAt = $0 }
+            ))
+        }
+        if let remindAt = item.remindAt, !item.isDone {
+            Text(remindAt < .now ? "This time has passed." : "Alert \(remindAt.formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func load() {
         draft = store.task(taskID)
         lastSaved = draft
@@ -223,6 +263,14 @@ struct TaskDetailView: View {
         }
         let inAnHour = Date.now.addingTimeInterval(3600)
         return Calendar.current.date(bySetting: .second, value: 0, of: inAnHour) ?? inAnHour
+    }
+
+    /// What the Reminder picker holds: none, minutes before the due time, or a
+    /// fixed time.
+    private enum ReminderChoice: Hashable {
+        case none
+        case before(Int)
+        case custom
     }
 
     /// What the Repeat picker holds: no rule, a rule, or the free-text field.

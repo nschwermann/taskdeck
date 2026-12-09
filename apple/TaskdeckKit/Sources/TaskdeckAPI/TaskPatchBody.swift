@@ -22,6 +22,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
     public var dueDate: PatchField<String>?
     public var dueTime: PatchField<String>?
     public var remindAt: PatchField<Date>?
+    public var remindBefore: PatchField<Int>?
     public var priority: Int32?
     public var categoryId: PatchField<String>?
     public var projectId: PatchField<String>?
@@ -34,6 +35,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         dueDate: PatchField<String>? = nil,
         dueTime: PatchField<String>? = nil,
         remindAt: PatchField<Date>? = nil,
+        remindBefore: PatchField<Int>? = nil,
         priority: Int32? = nil,
         categoryId: PatchField<String>? = nil,
         projectId: PatchField<String>? = nil,
@@ -45,6 +47,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         self.dueDate = dueDate
         self.dueTime = dueTime
         self.remindAt = remindAt
+        self.remindBefore = remindBefore
         self.priority = priority
         self.categoryId = categoryId
         self.projectId = projectId
@@ -60,6 +63,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         case dueDate = "due_date"
         case dueTime = "due_time"
         case remindAt = "remind_at"
+        case remindBefore = "remind_before"
         case categoryId = "category_id"
         case projectId = "project_id"
     }
@@ -73,6 +77,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         try container.encode(dueDate, forKey: .dueDate)
         try container.encode(dueTime, forKey: .dueTime)
         try container.encode(remindAt, forKey: .remindAt)
+        try container.encode(remindBefore, forKey: .remindBefore)
         try container.encode(categoryId, forKey: .categoryId)
         try container.encode(projectId, forKey: .projectId)
         try container.encode(recurrence, forKey: .recurrence)
@@ -87,6 +92,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         dueDate = try container.decodePatch(forKey: .dueDate)
         dueTime = try container.decodePatch(forKey: .dueTime)
         remindAt = try container.decodePatch(forKey: .remindAt)
+        remindBefore = try container.decodePatch(forKey: .remindBefore)
         categoryId = try container.decodePatch(forKey: .categoryId)
         projectId = try container.decodePatch(forKey: .projectId)
         recurrence = try container.decodePatch(forKey: .recurrence)

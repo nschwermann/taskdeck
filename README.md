@@ -183,6 +183,7 @@ taskdeck ls --due today                      # due today or overdue; also overdu
 taskdeck add "Renew passport" --due 2026-12-24 --time 09:30 -p 2 --project home -t errand
 taskdeck add "Call the bank" --remind "2026-12-09 08:00" --notes "About the wire fee"
 taskdeck show 7c2e91ab                       # short id: the last 8 characters of the id
+taskdeck add "Dentist" --due 2026-12-14 --time 15:00 --remind-before 30m
 taskdeck edit 7c2e91ab --due tomorrow --add-tag waiting   # --no-due, --no-remind, … clear a field
 taskdeck done 7c2e91ab                       # also reopen, rm
 taskdeck lists | projects | categories
@@ -218,7 +219,7 @@ Native SwiftUI apps for macOS 15+ and iOS 18+, built on [TaskdeckKit](apple/Task
 
 - **Views:** Today (overdue and due today), Tomorrow, This Week (overdue, then the next seven days by day), Upcoming (by day), each list in its own order with subtasks under their parents, and one view per project and category.
 - **Quick add:** type `Pay rent @fri @09:30 !2 #proj/home #bills` and the date, time, priority, project and tag are filled in. With the curator on, plain words work too: "pay rent friday 9:30" is tidied on the server, and the app pulls the result a few seconds after you add it.
-- **Reminders** are local notifications, rescheduled on each device after every sync, so they fire with the app closed.
+- **Reminders** are local notifications, rescheduled on each device after every sync, so they fire with the app closed. A task with a due time is reminded at that time unless you pick otherwise: none, 5 minutes to a day before, or a fixed time. A reminder set relative to the due time moves with it; a task with only a date has no reminder unless you add one.
 - **Sync status:** a line under the sidebar (in the bottom toolbar on iPhone) says "Saving…", "Synced just now" or "Offline", so you can see a change reach the server.
 - **Dictation:** say a task and pause; it's added when you stop talking, and the curator turns "remind me to call Sam at 5 tomorrow" into a dated task with a reminder. Recognition runs on the device when it can. On the Mac a global hotkey (⌃⌥Space by default, changeable in Settings) opens a floating panel over whatever you're doing. On iPhone a Home Screen or Lock Screen widget, a Control Center control or the Action button opens the app listening. Both have a mic button by quick add, and Siri can add one without opening the app: "Add a task in Taskdeck".
 - **macOS:** keyboard first (⌘N new task, Space to complete, ⌫ to delete, ⌘R to sync), an inspector for the selected task, and a menu bar extra with quick add and the week's tasks, overdue first.

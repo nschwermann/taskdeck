@@ -32,7 +32,7 @@ pub const MAX_TAGS: usize = 20;
 const COLUMNS: &str = "t.id, t.list_id, t.parent_id, t.title, t.notes, t.status, t.due_date, \
     t.due_time, t.remind_at, t.priority, t.category_id, t.project_id, t.tags, t.position, \
     t.completed_at, t.created_by, t.external_id, t.created_at, t.updated_at, t.deleted_at, t.rev, \
-    t.recurrence";
+    t.recurrence, t.remind_before";
 
 fn from_row(row: &Row<'_>) -> AppResult<Task> {
     let status: String = col(row, "status")?;
@@ -58,6 +58,7 @@ fn from_row(row: &Row<'_>) -> AppResult<Task> {
         due_date,
         due_time: rows::opt_due_time(row, "due_time")?,
         remind_at: rows::opt_timestamp(row, "remind_at")?,
+        remind_before: col(row, "remind_before")?,
         recurrence,
         next_due_date,
         priority: col(row, "priority")?,
@@ -310,7 +311,8 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
         "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, status = ?6,
              due_date = ?7, due_time = ?8, remind_at = ?9, priority = ?10, category_id = ?11,
              project_id = ?12, tags = ?13, position = ?14, completed_at = ?15,
-             updated_at = ?16, deleted_at = ?17, rev = ?18, recurrence = ?19
+             updated_at = ?16, deleted_at = ?17, rev = ?18, recurrence = ?19,
+             remind_before = ?20
          WHERE id = ?1",
         params![
             task.id,
@@ -332,6 +334,7 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
             task.deleted_at.as_ref().map(Timestamp::as_str),
             task.rev,
             task.recurrence.as_ref().map(ToString::to_string),
+            task.remind_before,
         ],
     )?;
     Ok(())
@@ -358,6 +361,13 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
         None => (input.due_date, None),
     };
     check_due(due_date.as_ref(), input.due_time.as_ref())?;
+    let (remind_at, remind_before) = new_reminder(
+        input.remind_at,
+        input.remind_before,
+        due_date.as_ref(),
+        input.due_time.as_ref(),
+        w.zone(),
+    )?;
     let priority = check_priority(input.priority.unwrap_or(0))?;
     let tags = check_tags(input.tags.unwrap_or_default())?;
     check_labels(
@@ -396,8 +406,9 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
         .execute(
             "INSERT INTO tasks (id, list_id, parent_id, title, notes, status, due_date, due_time,
                  remind_at, priority, category_id, project_id, tags, position, created_by,
-                 external_id, created_at, updated_at, rev, recurrence)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18)",
+                 external_id, created_at, updated_at, rev, recurrence, remind_before)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18,
+                 ?19)",
             params![
                 id,
                 list_id,
@@ -406,7 +417,7 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
                 notes,
                 due_date.as_ref().map(DueDate::as_str),
                 input.due_time.as_ref().map(DueTime::as_str),
-                input.remind_at.as_ref().map(Timestamp::as_str),
+                remind_at.as_ref().map(Timestamp::as_str),
                 priority,
                 input.category_id,
                 input.project_id,
@@ -417,6 +428,7 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
                 now,
                 rev,
                 recurrence.as_ref().map(ToString::to_string),
+                remind_before,
             ],
         )
         .map_err(|e| {
@@ -447,6 +459,7 @@ pub fn update_noting(
 ) -> AppResult<Task> {
     let mut task = get(w.conn(), id)?;
     let mut changed: Vec<&'static str> = Vec::new();
+    let had_due_time = task.due_time.is_some();
 
     if let Some(title) = input.title {
         let title = text::title("title", &title)?;
@@ -506,9 +519,13 @@ pub fn update_noting(
         }
     }
     check_due(task.due_date.as_ref(), task.due_time.as_ref())?;
-    if patch::apply(&mut task.remind_at, input.remind_at) {
-        changed.push("remind_at");
-    }
+    changed.extend(patch_reminder(
+        &mut task,
+        input.remind_at,
+        input.remind_before,
+        had_due_time,
+        w.zone(),
+    )?);
     if let Some(priority) = input.priority {
         let priority = check_priority(priority)?;
         if priority != task.priority {
@@ -666,6 +683,7 @@ fn advance(
     let zone = w.zone().clone();
     task.due_date = Some(DueDate::from_date(next));
     task.remind_at = task.remind_at.take().map(|at| shift(&at, days, &zone));
+    follow_due(&mut task, &zone);
     save(w, &mut task)?;
     task.next_due_date = rule.next_after(next, next).map(DueDate::from_date);
     for mut sub in subtasks(w.conn(), &task.id)? {
@@ -673,6 +691,7 @@ fn advance(
         sub.completed_at = None;
         sub.due_date = sub.due_date.map(|d| shift_date(&d, days));
         sub.remind_at = sub.remind_at.map(|at| shift(&at, days, &zone));
+        follow_due(&mut sub, &zone);
         save(w, &mut sub)?;
     }
     let next = DueDate::from_date(next);
@@ -720,6 +739,7 @@ fn undo_advance(
     let zone = w.zone().clone();
     task.due_date = Some(occurrence.clone());
     task.remind_at = task.remind_at.take().map(|at| shift(&at, days, &zone));
+    follow_due(&mut task, &zone);
     save(w, &mut task)?;
     task.next_due_date = task
         .recurrence
@@ -753,6 +773,120 @@ fn subtasks(conn: &Connection, parent: &str) -> AppResult<Vec<Task>> {
         "SELECT {COLUMNS} FROM tasks t WHERE t.parent_id = ?1 AND t.deleted_at IS NULL"
     ))?;
     rows::collect(stmt.query([parent])?, from_row)
+}
+
+/// The most minutes a reminder can go off before the due time: four weeks.
+const MAX_REMIND_BEFORE: u32 = 40_320;
+
+fn check_remind_before(minutes: u32) -> AppResult<u32> {
+    if minutes > MAX_REMIND_BEFORE {
+        return Err(
+            ValidationError::new("remind_before", "must be at most 40320 minutes (four weeks)").into(),
+        );
+    }
+    Ok(minutes)
+}
+
+fn both_reminders() -> AppError {
+    ValidationError::new("remind_before", "set remind_at or remind_before, not both").into()
+}
+
+fn needs_due_time() -> AppError {
+    ValidationError::new("remind_before", "needs a due time").into()
+}
+
+/// When a reminder `minutes` before `time` on `date` in `zone` goes off.
+fn relative_reminder(date: &DueDate, time: &DueTime, minutes: u32, zone: &TimeZone) -> Option<Timestamp> {
+    let due = date.date().to_datetime(time.time()).to_zoned(zone.clone()).ok()?;
+    let span = jiff::Span::new().try_minutes(i64::from(minutes)).ok()?;
+    due.checked_sub(span)
+        .ok()
+        .map(|at| Timestamp::from_instant(at.timestamp()))
+}
+
+/// Keeps a relative reminder in step with the due date and time. Without a
+/// due time there is nothing to count back from, so the reminder goes.
+fn follow_due(task: &mut Task, zone: &TimeZone) {
+    let Some(minutes) = task.remind_before else {
+        return;
+    };
+    if let (Some(date), Some(time)) = (&task.due_date, &task.due_time) {
+        task.remind_at = relative_reminder(date, time, minutes, zone);
+    } else {
+        task.remind_before = None;
+        task.remind_at = None;
+    }
+}
+
+/// The reminder a new task starts with: the one asked for, or by default one
+/// at the due time when there is a due time.
+#[allow(clippy::option_option, reason = "absent, null or a value, as in the request")]
+fn new_reminder(
+    remind_at: Option<Timestamp>,
+    remind_before: Option<Option<u32>>,
+    due_date: Option<&DueDate>,
+    due_time: Option<&DueTime>,
+    zone: &TimeZone,
+) -> AppResult<(Option<Timestamp>, Option<u32>)> {
+    let (remind_at, remind_before) = match (remind_at, remind_before) {
+        (Some(_), Some(Some(_))) => return Err(both_reminders()),
+        (_, Some(Some(minutes))) => (None, Some(check_remind_before(minutes)?)),
+        (at, Some(None)) => (at, None),
+        (Some(at), None) => (Some(at), None),
+        (None, None) => (None, due_time.is_some().then_some(0)),
+    };
+    let Some(minutes) = remind_before else {
+        return Ok((remind_at, None));
+    };
+    match (due_date, due_time) {
+        (Some(date), Some(time)) => Ok((relative_reminder(date, time, minutes, zone), Some(minutes))),
+        _ => Err(needs_due_time()),
+    }
+}
+
+/// Applies a patch's reminder fields to `task`, whose due date and time are
+/// already patched, and returns the fields that changed. A task that gains a
+/// due time, with no reminder and none in the patch, is reminded at it.
+#[allow(clippy::option_option, reason = "absent, null or a value, as in the request")]
+fn patch_reminder(
+    task: &mut Task,
+    remind_at: Option<Option<Timestamp>>,
+    remind_before: Option<Option<u32>>,
+    had_due_time: bool,
+    zone: &TimeZone,
+) -> AppResult<Vec<&'static str>> {
+    let (old_at, old_before) = (task.remind_at.clone(), task.remind_before);
+    match (remind_at, remind_before) {
+        (Some(Some(_)), Some(Some(_))) => return Err(both_reminders()),
+        (_, Some(Some(minutes))) => {
+            if task.due_time.is_none() {
+                return Err(needs_due_time());
+            }
+            task.remind_before = Some(check_remind_before(minutes)?);
+        }
+        (Some(Some(at)), _) => {
+            task.remind_at = Some(at);
+            task.remind_before = None;
+        }
+        (Some(None), _) | (None, Some(None)) => {
+            task.remind_at = None;
+            task.remind_before = None;
+        }
+        (None, None) => {
+            if !had_due_time && task.due_time.is_some() && task.remind_at.is_none() {
+                task.remind_before = Some(0);
+            }
+        }
+    }
+    follow_due(task, zone);
+    let mut changed = Vec::new();
+    if task.remind_at != old_at {
+        changed.push("remind_at");
+    }
+    if task.remind_before != old_before {
+        changed.push("remind_before");
+    }
+    Ok(changed)
 }
 
 /// `at` moved by `days` calendar days, keeping its local clock time in `zone`

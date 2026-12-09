@@ -76,6 +76,8 @@ async fn tasks_typed_on_a_device_get_tidied() {
     assert_eq!(task["due_date"], "2026-12-10");
     assert_eq!(task["due_time"], "15:00");
     assert_eq!(task["priority"], 3);
+    // Gaining a due time brings the default reminder, at that time.
+    assert_eq!(task["remind_before"], 0);
 
     let events = app.get(&format!("/v1/tasks/{id}/events")).await;
     let edit = events.as_array().unwrap().last().unwrap();
@@ -83,7 +85,14 @@ async fn tasks_typed_on_a_device_get_tidied() {
     assert_eq!(edit["data"]["title_was"], "call the dentist thursday 3pm URGENT");
     assert_eq!(
         edit["data"]["fields"],
-        json!(["title", "due_date", "due_time", "priority"])
+        json!([
+            "title",
+            "due_date",
+            "due_time",
+            "remind_at",
+            "remind_before",
+            "priority"
+        ])
     );
 }
 

@@ -99,6 +99,11 @@ pub struct Task {
     /// When to remind the person, as an instant.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Timestamp>,
+    /// How many minutes before the due time the reminder goes off (0 is at
+    /// the due time). While this is set, the server keeps `remind_at` in step
+    /// as the due date and time change. `null` for a fixed reminder or none.
+    #[schema(minimum = 0, maximum = 40320)]
+    pub remind_before: Option<u32>,
     /// How the task repeats, such as `every weekday` (see `NewTask`). A
     /// repeating task stays open: completing it moves `due_date` to the next
     /// occurrence.
@@ -162,10 +167,21 @@ pub struct NewTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     pub due_time: Option<DueTime>,
-    /// When to remind the person.
+    /// When to remind the person, as a fixed instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Timestamp>,
+    /// Remind this many minutes before the due time instead: 0 is at the due
+    /// time, at most 40320 (four weeks). Needs `due_time`. Leave out for the
+    /// default, which reminds at the due time of a task that has one (unless
+    /// `remind_at` is given); `null` means no reminder.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u32>, minimum = 0, maximum = 40320)]
+    pub remind_before: Option<Option<u32>>,
     /// Makes the task repeat. A phrase such as `every day`, `every 3 days`,
     /// `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`,
     /// `every month on last day`, `every month on 2nd tue`, `every year on dec
@@ -221,7 +237,8 @@ pub struct TaskPatch {
     )]
     #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     pub due_time: Option<Option<DueTime>>,
-    /// A new reminder, or `null` to clear it.
+    /// A new fixed reminder, which replaces a relative one, or `null` to clear
+    /// the reminder.
     #[serde(
         default,
         deserialize_with = "double_option",
@@ -229,6 +246,16 @@ pub struct TaskPatch {
     )]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Option<Timestamp>>,
+    /// Remind this many minutes before the due time (see `NewTask`), or `null`
+    /// to clear the reminder. A task that gains a due time, with no reminder
+    /// and none in the patch, is reminded at that time.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u32>, minimum = 0, maximum = 40320)]
+    pub remind_before: Option<Option<u32>>,
     /// A new repeat rule (see `NewTask`), or `null` to stop repeating.
     /// Clearing the due date also stops it.
     #[serde(

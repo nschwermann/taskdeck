@@ -29,7 +29,7 @@ taskdeck block ls | edit <id> | rm <id> | skip <id> <date>
 - **Ids:** the 8-character short id from `ls` works anywhere an id does.
 - **`--json`** prints the API's own objects. Use it whenever you need to read results, not just show them.
 - **Title short, detail in `--notes`.** Put the why, any links or file paths, and what "done" means in the notes.
-- **Dates:** `--due` is a day (`YYYY-MM-DD`, `today`, `tomorrow`); add `--time HH:MM` only when the user gave a time. `--remind` takes the user's local `"YYYY-MM-DD HH:MM"`. Don't invent deadlines or reminders.
+- **Dates:** `--due` is a day (`YYYY-MM-DD`, `today`, `tomorrow`); add `--time HH:MM` only when the user gave a time. A task with a time is reminded at that time by default; `--remind-before 10m` (or `1h`, `1d`) moves it earlier, `--no-remind` turns it off, and `--remind` takes a fixed local `"YYYY-MM-DD HH:MM"`. Don't invent deadlines or reminders.
 - **Repeating:** `--repeat` takes a phrase: `every day`, `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15` / `on last day` / `on 2nd tue`, `every year on dec 24`, plus `after done` (count from completion) or `until YYYY-MM-DD`. `--no-repeat` stops it. Only top-level tasks with a due date repeat.
 - **Due date vs time block:** the due date is when it must be done; a block is when the user will work on it (local time, ending by midnight). Blocks for priority-3 tasks are protected time unless `--no-protect`. Check `taskdeck agenda` before planning a day, and ask before filling someone's calendar.
 - **Project, category and tags** are slugs. Run `taskdeck projects` / `categories` and use one that exists; don't guess. Tags are free (`-t`, repeatable).

@@ -63,6 +63,10 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
     /// Only meaningful with a `dueDate`.
     public var dueTime: DueTime?
     public var remindAt: Date?
+    /// Minutes before the due time that the reminder goes off (0 is at the due
+    /// time). While set, `remindAt` follows the due date and time; `nil` for a
+    /// fixed reminder or none.
+    public var remindBefore: Int?
     /// 0 (none) to 3 (high).
     public var priority: Int
     public var categoryID: String?
@@ -88,7 +92,7 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
     public init(
         id: String, listID: String, parentID: String? = nil, title: String, notes: String = "",
         isDone: Bool = false, dueDate: DueDate? = nil, dueTime: DueTime? = nil, remindAt: Date? = nil,
-        priority: Int = 0, categoryID: String? = nil, projectID: String? = nil, tags: [String] = [],
+        remindBefore: Int? = nil, priority: Int = 0, categoryID: String? = nil, projectID: String? = nil, tags: [String] = [],
         recurrence: String? = nil, nextDueDate: DueDate? = nil, position: Int64 = 0, completedAt: Date? = nil, createdBy: String = "",
         createdAt: Date = .now, updatedAt: Date = .now, rev: Int64 = 0
     ) {
@@ -101,6 +105,7 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
         self.dueDate = dueDate
         self.dueTime = dueTime
         self.remindAt = remindAt
+        self.remindBefore = remindBefore
         self.priority = priority
         self.categoryID = categoryID
         self.projectID = projectID
@@ -113,6 +118,18 @@ public struct TaskItem: Identifiable, Hashable, Codable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.rev = rev
+    }
+
+    /// Moves a relative reminder to match the due date and time, the way the
+    /// server will. Without a due time the reminder goes.
+    public mutating func followDueTime(calendar: Calendar = .current) {
+        guard let minutes = remindBefore else { return }
+        guard let dueDate, let dueTime else {
+            remindBefore = nil
+            remindAt = nil
+            return
+        }
+        remindAt = dueDate.at(dueTime, calendar: calendar).addingTimeInterval(-Double(minutes) * 60)
     }
 
     /// True when the task is open and due before `today`.

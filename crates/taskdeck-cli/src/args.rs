@@ -240,8 +240,13 @@ pub struct TaskFields {
     #[arg(long, value_name = "HH:MM")]
     pub time: Option<String>,
     /// Remind at a local "YYYY-MM-DD HH:MM", or an RFC 3339 instant.
-    #[arg(long, value_name = "WHEN")]
+    #[arg(long, value_name = "WHEN", conflicts_with = "remind_before")]
     pub remind: Option<String>,
+    /// Remind this long before the due time: 0 (at the due time), 10m, 1h,
+    /// 1d. Follows the task when its due time moves. Needs a due time; a task
+    /// with one is reminded at it unless told otherwise.
+    #[arg(long, value_name = "DURATION")]
+    pub remind_before: Option<String>,
     /// Priority: 0 (none) to 3 (high).
     #[arg(long, short, value_parser = clap::value_parser!(u8).range(0..=3))]
     pub priority: Option<u8>,
@@ -273,6 +278,9 @@ pub struct AddArgs {
     /// Make it a subtask of this task (id or short id).
     #[arg(long)]
     pub parent: Option<String>,
+    /// No reminder, even with a due time.
+    #[arg(long, conflicts_with_all = ["remind", "remind_before"])]
+    pub no_remind: bool,
     #[command(flatten)]
     #[allow(missing_docs, reason = "flattened")]
     pub fields: TaskFields,
@@ -309,7 +317,7 @@ pub struct EditArgs {
     #[arg(long, conflicts_with = "time")]
     pub no_time: bool,
     /// Clear the reminder.
-    #[arg(long, conflicts_with = "remind")]
+    #[arg(long, conflicts_with_all = ["remind", "remind_before"])]
     pub no_remind: bool,
     /// Clear the project.
     #[arg(long, conflicts_with = "project")]
@@ -348,6 +356,15 @@ pub fn new_task(args: &AddArgs, names: &Names, clock: Clock) -> Result<NewTask, 
         due_date,
         due_time,
         remind_at: f.remind.as_deref().map(|r| clock.remind_at(r)).transpose()?,
+        remind_before: if args.no_remind {
+            Some(None)
+        } else {
+            f.remind_before
+                .as_deref()
+                .map(parse_minutes_before)
+                .transpose()?
+                .map(Some)
+        },
         priority: f.priority,
         project_id: f
             .project
@@ -407,6 +424,8 @@ pub fn task_patch(
         patch.remind_at = Some(None);
     } else if let Some(remind) = &f.remind {
         patch.remind_at = Some(Some(clock.remind_at(remind)?));
+    } else if let Some(before) = &f.remind_before {
+        patch.remind_before = Some(Some(parse_minutes_before(before)?));
     }
     if args.no_project {
         patch.project_id = Some(None);
@@ -504,6 +523,31 @@ fn protect_flag(protect: bool, no_protect: bool) -> Option<bool> {
 
 fn parse_rule(value: &str) -> Result<Recurrence, CliError> {
     Recurrence::parse(value).map_err(|e| CliError::Usage(format!("--repeat: {}", e.message)))
+}
+
+/// `0`, `at`, `15`, `15m`, `2h` or `1d` as minutes.
+fn parse_minutes_before(value: &str) -> Result<u32, CliError> {
+    let value = value.trim().to_ascii_lowercase();
+    let bad = || {
+        CliError::Usage(format!(
+            "--remind-before: `{value}` is not a duration: use 0, 10m, 1h or 1d"
+        ))
+    };
+    if value == "at" || value == "0" {
+        return Ok(0);
+    }
+    let (number, unit) = match value.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((at, _)) => value.split_at(at),
+        None => (value.as_str(), "m"),
+    };
+    let number: u32 = number.parse().map_err(|_| bad())?;
+    let scale = match unit {
+        "m" | "min" | "mins" => 1,
+        "h" | "hr" | "hrs" => 60,
+        "d" | "day" | "days" => 1440,
+        _ => return Err(bad()),
+    };
+    number.checked_mul(scale).ok_or_else(bad)
 }
 
 fn parse_time(value: &str) -> Result<DueTime, CliError> {
@@ -742,5 +786,22 @@ mod tests {
             edit(&["--time", "10:00"], &current).unwrap().due_time,
             Some(Some(DueTime::parse("10:00").unwrap()))
         );
+    }
+
+    #[test]
+    fn remind_before_reads_durations() {
+        for (text, minutes) in [
+            ("0", 0),
+            ("at", 0),
+            ("15", 15),
+            ("10m", 10),
+            ("2h", 120),
+            ("1d", 1440),
+        ] {
+            assert_eq!(parse_minutes_before(text).unwrap(), minutes, "{text}");
+        }
+        for text in ["", "soon", "5w", "-5m"] {
+            assert!(parse_minutes_before(text).is_err(), "{text}");
+        }
     }
 }

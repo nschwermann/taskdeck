@@ -299,7 +299,12 @@ pub fn task_detail(task: &Task, subtasks: &[Task], names: &Names, clock: Clock) 
         field("repeats", &format!("{rule}{next}"));
     }
     if let Some(remind) = &task.remind_at {
-        field("remind", &clock.local(remind));
+        let before = match task.remind_before {
+            Some(0) => " (at the due time)".to_owned(),
+            Some(minutes) => format!(" ({} before)", minutes_text(minutes)),
+            None => String::new(),
+        };
+        field("remind", &format!("{}{before}", clock.local(remind)));
     }
     if task.priority > 0 {
         field(
@@ -387,6 +392,17 @@ pub fn category_table(categories: &[Category]) -> String {
         let _ = writeln!(out, "{:<width$}  {}", c.slug.as_str(), c.name);
         out
     })
+}
+
+/// `90` minutes as `1h 30m`, `1440` as `1d`.
+fn minutes_text(minutes: u32) -> String {
+    let (days, hours, mins) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
+    [(days, "d"), (hours, "h"), (mins, "m")]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

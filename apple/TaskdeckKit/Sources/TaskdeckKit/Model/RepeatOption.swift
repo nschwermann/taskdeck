@@ -28,7 +28,7 @@ public struct RepeatOption: Hashable, Sendable, Identifiable {
         let monthName = calendar.shortMonthSymbols[day.month - 1]
         return [
             RepeatOption(title: "Every day", rule: "every day"),
-            RepeatOption(title: "Every weekday", rule: "every weekday"),
+            RepeatOption(title: "Every weekday (Mon–Fri)", rule: "every weekday"),
             RepeatOption(title: "Every week on \(weekdayName)", rule: "every week on \(weekdays[weekday])"),
             RepeatOption(title: "Every 2 weeks on \(weekdayName)", rule: "every 2 weeks on \(weekdays[weekday])"),
             RepeatOption(title: "Every month on the \(dayOrdinal)", rule: "every month on day \(day.day)"),

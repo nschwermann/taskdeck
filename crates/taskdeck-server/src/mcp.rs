@@ -73,8 +73,10 @@ const TOOLS: &[(&str, &str, Effect)] = &[
 const INSTRUCTIONS: &str = "Taskdeck holds one person's to-do list. Tasks live in lists and may \
     belong to a project and a category, all referred to by id: call list_lists, list_projects or \
     list_categories to find them. list_tasks shows open tasks unless you ask for `done` or `all`. \
-    Due dates are plain days (YYYY-MM-DD) with no time zone; reminders (`remind_at`) are RFC 3339 \
-    instants, so convert the person's local time. Priority runs from 0 (none) to 3 (high). \
+    Due dates are plain days (YYYY-MM-DD) with no time zone. A task with a due time is reminded at \
+    that time unless you say otherwise: `remind_before` (minutes before the due time) follows the \
+    task when it moves, `remind_at` is a fixed RFC 3339 instant (convert the person's local time), \
+    and `remind_before: null` means no reminder. Priority runs from 0 (none) to 3 (high). \
     A task can repeat (`recurrence`, a phrase such as `every weekday`, `every 2 weeks on mon,fri`, \
     `every month on last fri`, `every 3 days after done`, `… until YYYY-MM-DD`): completing it \
     moves it to its next due date, and skip_task moves it on without counting it done; pass the \

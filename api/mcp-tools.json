@@ -169,10 +169,20 @@
           ]
         },
         "remind_at": {
-          "description": "When to remind the person.",
+          "description": "When to remind the person, as a fixed instant.",
           "format": "date-time",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "remind_before": {
+          "description": "Remind this many minutes before the due time instead: 0 is at the due\ntime, at most 40320 (four weeks). Needs `due_time`. Leave out for the\ndefault, which reminds at the due time of a task that has one (unless\n`remind_at` is given); `null` means no reminder.",
+          "format": "int32",
+          "maximum": 40320,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -270,10 +280,20 @@
           ]
         },
         "remind_at": {
-          "description": "A new reminder, or `null` to clear it.",
+          "description": "A new fixed reminder, which replaces a relative one, or `null` to clear\nthe reminder.",
           "format": "date-time",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "remind_before": {
+          "description": "Remind this many minutes before the due time (see `NewTask`), or `null`\nto clear the reminder. A task that gains a due time, with no reminder\nand none in the patch, is reminded at that time.",
+          "format": "int32",
+          "maximum": 40320,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },

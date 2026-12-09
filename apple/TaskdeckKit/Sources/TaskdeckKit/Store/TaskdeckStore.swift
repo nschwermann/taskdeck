@@ -166,6 +166,8 @@ public final class TaskdeckStore {
     /// Saves an edited copy of a task, sending only what changed.
     public func save(_ edited: TaskItem) async {
         guard let original = snapshot.tasks[edited.id] else { return }
+        var edited = edited
+        edited.followDueTime()
         let edit = TaskEdit(from: original, to: edited)
         guard !edit.isEmpty else { return }
         snapshot.tasks[edited.id] = edited
@@ -207,6 +209,7 @@ public final class TaskdeckStore {
     private func advance(_ task: TaskItem, skipping: Bool) async {
         var moved = task
         if let next = task.nextDueDate, next > DueDate(.now) { moved.dueDate = next }
+        moved.followDueTime()
         snapshot.tasks[task.id] = moved
         pending.insert(task.id)
         defer { pending.remove(task.id) }
