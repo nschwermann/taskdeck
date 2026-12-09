@@ -7,11 +7,15 @@
 //!
 //! * moves dates, times and urgency out of the title into `due_date`,
 //!   `due_time` and `priority`,
+//! * turns "remind me" into a reminder (`remind_at`),
 //! * trims the title, moving detail that belongs in the notes there,
-//! * files the task under a project, category or tags that already exist.
+//! * files the task under a project or category that already exists, and
+//!   tags it with tags in use or `#hashtags` the person typed,
+//! * moves it out of the default list into another list it plainly belongs in.
 //!
-//! It only fills in what the person left empty, never invents projects or
-//! tags, and gives up if anyone touches the task while Claude is thinking. Its
+//! It only fills in what the person left empty, never invents projects,
+//! categories or lists, and gives up if anyone touches the task while Claude
+//! is thinking. Its
 //! edits are recorded like anyone else's, as the actor `curator`, with the
 //! title it replaced. Tasks from agent tokens, and imports, are left alone:
 //! they arrive structured already.
@@ -28,11 +32,11 @@ use std::sync::Arc;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use taskdeck_core::api::{Category, Project, Task, TaskPatch, TaskStatus};
-use taskdeck_core::{DueDate, DueTime, Slug, text};
+use taskdeck_core::api::{Category, List, MoveTask, Project, Task, TaskPatch, TaskStatus};
+use taskdeck_core::{DueDate, DueTime, Slug, Timestamp, text};
 use tokio::sync::mpsc;
 
-use crate::db::{Db, categories, projects, tasks};
+use crate::db::{Db, categories, lists, projects, tasks};
 use crate::error::AppError;
 
 /// The name the curator's edits are recorded under.
@@ -41,6 +45,8 @@ pub const ACTOR: &str = "curator";
 const QUEUE: usize = 64;
 /// How many existing tags to offer Claude.
 const MAX_TAGS: usize = 200;
+/// When a reminder goes off if the person gave no time and the task has none.
+const DEFAULT_REMINDER_TIME: &str = "09:00";
 
 /// Anything curating a task can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -122,9 +128,12 @@ pub trait Model: Send + Sync + 'static {
     fn suggest(&self, brief: &Brief) -> Result<Suggestion, CuratorError>;
 }
 
-/// The existing labels a task may be filed under.
+/// The existing lists and labels a task may be filed under.
 #[derive(Debug, Clone, Default)]
 pub struct Labels {
+    /// All lists, in order. The first is the default list, where tasks land
+    /// when no list is named.
+    pub lists: Vec<List>,
     /// Projects that aren't archived.
     pub projects: Vec<Project>,
     /// All categories.
@@ -138,6 +147,7 @@ impl Labels {
         let mut projects = projects::all(conn)?;
         projects.retain(|project| !project.archived);
         Ok(Self {
+            lists: lists::all(conn)?,
             projects,
             categories: categories::all(conn)?,
             tags: tasks::tags_in_use(conn, MAX_TAGS)?,
@@ -179,8 +189,16 @@ impl Brief {
         })
     }
 
-    /// The user message: the date, the labels to choose from, and the task.
+    /// The user message: the date, the lists and labels to choose from, and
+    /// the task.
     pub fn prompt(&self) -> String {
+        let lists: Vec<Value> = self
+            .labels
+            .lists
+            .iter()
+            .enumerate()
+            .map(|(i, l)| json!({ "id": l.id, "name": l.name, "default": i == 0 }))
+            .collect();
         let projects: Vec<Value> = self
             .labels
             .projects
@@ -197,8 +215,10 @@ impl Brief {
         let typed = json!({
             "title": task.title,
             "notes": task.notes,
+            "list_id": task.list_id,
             "due_date": task.due_date,
             "due_time": task.due_time,
+            "has_reminder": task.remind_at.is_some(),
             "priority": task.priority,
             "project_id": task.project_id,
             "category_id": task.category_id,
@@ -206,10 +226,11 @@ impl Brief {
         });
         format!(
             "The task was added on {} ({}).\n\n\
-             Projects: {}\nCategories: {}\nTags in use: {}\n\n\
+             Lists: {}\nProjects: {}\nCategories: {}\nTags in use: {}\n\n\
              The task as typed:\n<task>\n{}\n</task>",
             self.created_local,
             self.time_zone,
+            Value::Array(lists),
             Value::Array(projects),
             Value::Array(categories),
             json!(self.labels.tags),
@@ -230,19 +251,62 @@ pub struct Suggestion {
     pub due_date: Option<String>,
     /// A due time, `HH:MM`.
     pub due_time: Option<String>,
+    /// When to remind the person, `YYYY-MM-DD` in their time zone.
+    pub remind_date: Option<String>,
+    /// What time to remind them, `HH:MM` in their time zone.
+    pub remind_time: Option<String>,
     /// A priority, 1 (low) to 3 (high).
     pub priority: Option<i64>,
+    /// The id of an existing list to move the task to.
+    pub list_id: Option<String>,
     /// The id of an existing project.
     pub project_id: Option<String>,
     /// The id of an existing category.
     pub category_id: Option<String>,
-    /// Existing tags to add.
+    /// Tags to add: tags in use, or hashtags the person typed.
     pub tags: Option<Vec<String>>,
 }
 
-/// Turns a suggestion into a patch for `task`, keeping only changes that are
-/// valid and fill in something the person left empty.
-pub fn plan(task: &Task, suggestion: Suggestion, labels: &Labels) -> TaskPatch {
+/// What the curator will change: field edits, and perhaps a move to
+/// another list.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// The field edits.
+    pub patch: TaskPatch,
+    /// The list to move the task to.
+    pub list_id: Option<String>,
+}
+
+/// The `#hashtags` in `text`, lowercased and without the `#`.
+fn hashtags(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || c == ',')
+        .filter_map(|word| word.strip_prefix('#'))
+        .map(|tag| {
+            tag.trim_end_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|tag| !tag.is_empty())
+        .collect()
+}
+
+/// The instant `date` at `time` in `time_zone`.
+fn instant(date: &DueDate, time: &str, time_zone: &TimeZone) -> Option<jiff::Timestamp> {
+    let date: jiff::civil::Date = date.as_str().parse().ok()?;
+    let time: jiff::civil::Time = time.parse().ok()?;
+    let zoned = date.to_datetime(time).to_zoned(time_zone.clone()).ok()?;
+    Some(zoned.timestamp())
+}
+
+/// Turns a suggestion into changes to `task`, keeping only those that are
+/// valid and fill in something the person left empty. Reminders are worked
+/// out in `time_zone`, and only kept if they fall after `now`.
+pub fn plan(
+    task: &Task,
+    suggestion: Suggestion,
+    labels: &Labels,
+    time_zone: &TimeZone,
+    now: jiff::Timestamp,
+) -> Changes {
     let mut patch = TaskPatch::default();
 
     if let Some(title) = suggestion.title.as_deref().map(str::trim)
@@ -284,6 +348,14 @@ pub fn plan(task: &Task, suggestion: Suggestion, labels: &Labels) -> TaskPatch {
         patch.due_time = Some(Some(time));
     }
 
+    if task.remind_at.is_none()
+        && let Some(at) = reminder(task, &patch, &suggestion, time_zone)
+        && at > now
+        && let Ok(at) = Timestamp::parse(&at.to_string())
+    {
+        patch.remind_at = Some(Some(at));
+    }
+
     if task.priority == 0
         && let Some(priority) = suggestion.priority.and_then(|p| u8::try_from(p).ok())
         && (1..=3).contains(&priority)
@@ -304,10 +376,13 @@ pub fn plan(task: &Task, suggestion: Suggestion, labels: &Labels) -> TaskPatch {
         patch.category_id = Some(Some(id));
     }
 
+    let typed = hashtags(&format!("{} {}", task.title, task.notes));
     let mut tags = task.tags.clone();
     for tag in suggestion.tags.into_iter().flatten() {
+        let tag = tag.trim().to_lowercase();
+        let known = typed.contains(&tag);
         if let Ok(tag) = Slug::parse(tag)
-            && labels.tags.contains(&tag)
+            && (known || labels.tags.contains(&tag))
             && !tags.contains(&tag)
         {
             tags.push(tag);
@@ -317,7 +392,45 @@ pub fn plan(task: &Task, suggestion: Suggestion, labels: &Labels) -> TaskPatch {
         patch.tags = Some(tags);
     }
 
-    patch
+    // Only a task that landed in the default list is moved: one added to a
+    // particular list is where the person put it.
+    let in_default_list = labels.lists.first().is_some_and(|list| list.id == task.list_id);
+    let list_id = suggestion.list_id.filter(|id| {
+        task.parent_id.is_none()
+            && in_default_list
+            && *id != task.list_id
+            && labels.lists.iter().any(|list| list.id == *id)
+    });
+
+    Changes { patch, list_id }
+}
+
+/// When the suggested reminder should go off. A reminder time with no date
+/// is on the due date. With no time, it is at the due time if the reminder
+/// is on the due date, otherwise at [`DEFAULT_REMINDER_TIME`].
+fn reminder(
+    task: &Task,
+    patch: &TaskPatch,
+    suggestion: &Suggestion,
+    time_zone: &TimeZone,
+) -> Option<jiff::Timestamp> {
+    let due_date = patch.due_date.clone().flatten().or_else(|| task.due_date.clone());
+    let due_time = patch.due_time.clone().flatten().or_else(|| task.due_time.clone());
+    let time = suggestion
+        .remind_time
+        .as_deref()
+        .and_then(|t| DueTime::parse(t).ok());
+    let date = match suggestion.remind_date.as_deref() {
+        Some(date) => DueDate::parse(date).ok()?,
+        None if time.is_some() => due_date.clone()?,
+        None => return None,
+    };
+    let time = match (time, due_time) {
+        (Some(time), _) => time.as_str().to_owned(),
+        (None, Some(due)) if Some(&date) == due_date.as_ref() => due.as_str().to_owned(),
+        _ => DEFAULT_REMINDER_TIME.to_owned(),
+    };
+    instant(&date, &time, time_zone)
 }
 
 /// What happened to a task the curator looked at.
@@ -397,12 +510,25 @@ pub async fn curate(
         if current.rev != brief.task.rev || current.status != TaskStatus::Open {
             return Ok(Outcome::Skipped);
         }
-        let patch = plan(&current, suggestion, &brief.labels);
+        let changes = plan(
+            &current,
+            suggestion,
+            &brief.labels,
+            time_zone,
+            jiff::Timestamp::now(),
+        );
         let mut note = Map::new();
-        if patch.title.is_some() {
+        if changes.patch.title.is_some() {
             note.insert("title_was".to_owned(), Value::String(current.title.clone()));
         }
-        let task = tasks::update_noting(w, ACTOR, id, patch, note)?;
+        let mut task = tasks::update_noting(w, ACTOR, id, changes.patch, note)?;
+        if let Some(list_id) = changes.list_id {
+            let to = MoveTask {
+                list_id: Some(list_id),
+                ..MoveTask::default()
+            };
+            task = tasks::move_to(w, ACTOR, id, &to)?;
+        }
         Ok(if task.rev == current.rev {
             Outcome::Unchanged
         } else {
@@ -428,6 +554,32 @@ mod tests {
         .unwrap()
     }
 
+    /// When the test tasks were added: Tuesday evening in Chicago.
+    fn now() -> jiff::Timestamp {
+        "2026-12-09T03:27:45Z".parse().unwrap()
+    }
+
+    fn chicago() -> TimeZone {
+        TimeZone::get("America/Chicago").unwrap()
+    }
+
+    fn changes(task: &Task, suggestion: Suggestion, labels: &Labels) -> Changes {
+        plan(task, suggestion, labels, &chicago(), now())
+    }
+
+    fn planned(task: &Task, suggestion: Suggestion, labels: &Labels) -> TaskPatch {
+        changes(task, suggestion, labels).patch
+    }
+
+    fn list(id: &str, name: &str) -> List {
+        serde_json::from_value(json!({
+            "id": id, "name": name, "position": 0,
+            "created_at": "2026-12-01T00:00:00.000Z", "updated_at": "2026-12-01T00:00:00.000Z",
+            "deleted_at": null, "rev": 1
+        }))
+        .unwrap()
+    }
+
     fn labels() -> Labels {
         let project = serde_json::from_value(json!({
             "id": "p1", "slug": "finance", "name": "Finance", "color": "blue",
@@ -436,6 +588,7 @@ mod tests {
         }))
         .unwrap();
         Labels {
+            lists: vec![list("l1", "Inbox"), list("l2", "Shopping")],
             projects: vec![project],
             categories: vec![],
             tags: vec![Slug::parse("errand").unwrap()],
@@ -445,7 +598,7 @@ mod tests {
     #[test]
     fn moves_the_date_out_of_the_title() {
         let task = task("Review Amex cards before renewal @April 1 2027");
-        let patch = plan(
+        let patch = planned(
             &task,
             Suggestion {
                 title: Some("Review Amex cards before renewal".into()),
@@ -467,7 +620,7 @@ mod tests {
         task.due_date = Some(DueDate::parse("2026-12-31").unwrap());
         task.priority = 2;
         task.project_id = Some("p9".into());
-        let patch = plan(
+        let patch = planned(
             &task,
             Suggestion {
                 due_date: Some("2027-01-01".into()),
@@ -486,7 +639,7 @@ mod tests {
 
     #[test]
     fn rejects_invented_labels_and_bad_values() {
-        let patch = plan(
+        let patch = planned(
             &task("Buy milk"),
             Suggestion {
                 title: Some("   ".into()),
@@ -518,27 +671,152 @@ mod tests {
             notes: Some("Account ending 1234".into()),
             ..Suggestion::default()
         };
-        let patch = plan(&task, suggestion.clone(), &labels());
+        let patch = planned(&task, suggestion.clone(), &labels());
         assert_eq!(
             patch.notes.as_deref(),
             Some("Ask about fees.\n\nAccount ending 1234")
         );
         task.notes = patch.notes.unwrap();
-        assert_eq!(plan(&task, suggestion, &labels()).notes, None);
+        assert_eq!(planned(&task, suggestion, &labels()).notes, None);
     }
 
     #[test]
     fn briefs_in_the_persons_time_zone() {
-        let chicago = TimeZone::get("America/Chicago").unwrap();
-        let brief = Brief::new(task("Dentist tomorrow"), labels(), &chicago).unwrap();
+        let brief = Brief::new(task("Dentist tomorrow"), labels(), &chicago()).unwrap();
         // 03:27 UTC on the 9th is still the evening of the 8th in Chicago.
         assert_eq!(brief.created_local, "Tuesday, 2026-12-08 21:27");
         assert_eq!(brief.time_zone, "America/Chicago");
         let prompt = brief.prompt();
         assert!(prompt.contains("Tuesday, 2026-12-08 21:27 (America/Chicago)"));
+        assert!(prompt.contains(r#"{"default":true,"id":"l1","name":"Inbox"}"#));
         assert!(prompt.contains(r#"{"id":"p1","name":"Finance"}"#));
         assert!(prompt.contains(r#"Tags in use: ["errand"]"#));
         assert!(prompt.contains(r#""title": "Dentist tomorrow""#));
+    }
+
+    #[test]
+    fn remind_me_sets_a_reminder_in_the_persons_time_zone() {
+        let at = |s: &str| Some(Some(Timestamp::parse(s).unwrap()));
+        let task = task("remind me to review amex renewal due april 1");
+        // A reminder on the due date with no time goes off at 9 in the morning.
+        let suggestion = Suggestion {
+            due_date: Some("2027-04-01".into()),
+            remind_date: Some("2027-04-01".into()),
+            ..Suggestion::default()
+        };
+        // April is daylight time in Chicago: UTC-5.
+        assert_eq!(
+            planned(&task, suggestion, &labels()).remind_at,
+            at("2027-04-01T14:00:00Z")
+        );
+
+        // With a due time, a reminder on the due date goes off then.
+        let suggestion = Suggestion {
+            due_date: Some("2026-12-10".into()),
+            due_time: Some("15:00".into()),
+            remind_date: Some("2026-12-10".into()),
+            ..Suggestion::default()
+        };
+        assert_eq!(
+            planned(&task, suggestion, &labels()).remind_at,
+            at("2026-12-10T21:00:00Z")
+        );
+
+        // A reminder time on its own is on the due date.
+        let suggestion = Suggestion {
+            due_date: Some("2026-12-10".into()),
+            remind_time: Some("08:30".into()),
+            ..Suggestion::default()
+        };
+        assert_eq!(
+            planned(&task, suggestion, &labels()).remind_at,
+            at("2026-12-10T14:30:00Z")
+        );
+
+        // A reminder the day before, with no time, is at 9 that morning.
+        let suggestion = Suggestion {
+            due_date: Some("2026-12-10".into()),
+            due_time: Some("15:00".into()),
+            remind_date: Some("2026-12-09".into()),
+            ..Suggestion::default()
+        };
+        assert_eq!(
+            planned(&task, suggestion, &labels()).remind_at,
+            at("2026-12-09T15:00:00Z")
+        );
+    }
+
+    #[test]
+    fn reminders_in_the_past_or_already_set_are_left_out() {
+        // 8am on the 8th in Chicago had already passed when the task was added.
+        let suggestion = Suggestion {
+            remind_date: Some("2026-12-08".into()),
+            remind_time: Some("08:00".into()),
+            ..Suggestion::default()
+        };
+        assert_eq!(
+            planned(&task("Call mom"), suggestion.clone(), &labels()).remind_at,
+            None
+        );
+
+        let mut task = task("Call mom");
+        task.remind_at = Some(Timestamp::parse("2026-12-20T15:00:00Z").unwrap());
+        let suggestion = Suggestion {
+            remind_date: Some("2026-12-10".into()),
+            ..suggestion
+        };
+        assert_eq!(planned(&task, suggestion, &labels()).remind_at, None);
+    }
+
+    #[test]
+    fn typed_hashtags_become_tags() {
+        let patch = planned(
+            &task("Buy stamps #errand #Post-Office, soon"),
+            Suggestion {
+                title: Some("Buy stamps soon".into()),
+                tags: Some(vec!["errand".into(), "post-office".into(), "mail".into()]),
+                ..Suggestion::default()
+            },
+            &labels(),
+        );
+        // `errand` is in use and `post-office` was typed; `mail` is neither.
+        assert_eq!(
+            patch.tags,
+            Some(vec![
+                Slug::parse("errand").unwrap(),
+                Slug::parse("post-office").unwrap()
+            ])
+        );
+    }
+
+    #[test]
+    fn moves_tasks_only_out_of_the_default_list() {
+        let suggestion = Suggestion {
+            list_id: Some("l2".into()),
+            ..Suggestion::default()
+        };
+        let milk = task("Buy milk");
+        assert_eq!(
+            changes(&milk, suggestion.clone(), &labels()).list_id.as_deref(),
+            Some("l2")
+        );
+
+        // Not into a list that doesn't exist.
+        let nowhere = Suggestion {
+            list_id: Some("l9".into()),
+            ..Suggestion::default()
+        };
+        assert_eq!(changes(&milk, nowhere, &labels()).list_id, None);
+
+        // Not out of a list the person picked.
+        let mut picked = task("Buy milk");
+        picked.list_id = "l3".into();
+        assert_eq!(changes(&picked, suggestion.clone(), &labels()).list_id, None);
+
+        // Not a subtask, which follows its parent.
+        let mut subtask = task("Buy milk");
+        subtask.parent_id = Some("t0".into());
+        assert_eq!(changes(&subtask, suggestion, &labels()).list_id, None);
     }
 
     #[test]

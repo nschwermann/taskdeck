@@ -15,7 +15,7 @@ use taskdeck_server::db::tokens::TokenKind;
 /// Answers every task the same way, and remembers the titles it was shown.
 /// With a gate, each answer waits until the test lets it through.
 struct Scripted {
-    answer: Suggestion,
+    answer: Mutex<Suggestion>,
     seen: Mutex<Vec<String>>,
     gate: Option<Mutex<mpsc::Receiver<()>>>,
 }
@@ -26,7 +26,7 @@ impl Model for Scripted {
         if let Some(gate) = &self.gate {
             gate.lock().unwrap().recv().unwrap();
         }
-        Ok(self.answer.clone())
+        Ok(self.answer.lock().unwrap().clone())
     }
 }
 
@@ -62,7 +62,7 @@ async fn curated(app: &TestApp, id: &str) -> Value {
 #[tokio::test]
 async fn tasks_typed_on_a_device_get_tidied() {
     let model = Arc::new(Scripted {
-        answer: tidy(),
+        answer: Mutex::new(tidy()),
         seen: Mutex::default(),
         gate: None,
     });
@@ -90,7 +90,7 @@ async fn tasks_typed_on_a_device_get_tidied() {
 #[tokio::test]
 async fn agents_and_imports_are_left_alone() {
     let model = Arc::new(Scripted {
-        answer: tidy(),
+        answer: Mutex::new(tidy()),
         seen: Mutex::default(),
         gate: None,
     });
@@ -119,7 +119,7 @@ async fn agents_and_imports_are_left_alone() {
 async fn an_edit_while_claude_thinks_wins() {
     let (open_gate, gate) = mpsc::channel();
     let model = Arc::new(Scripted {
-        answer: tidy(),
+        answer: Mutex::new(tidy()),
         seen: Mutex::default(),
         gate: Some(Mutex::new(gate)),
     });
@@ -143,4 +143,41 @@ async fn an_edit_while_claude_thinks_wins() {
     let task = app.get(&format!("/v1/tasks/{first}")).await;
     assert_eq!(task["title"], "Dentist (mine)");
     assert_eq!(task["due_date"], Value::Null);
+}
+
+#[tokio::test]
+async fn reminders_and_a_better_list() {
+    let model = Arc::new(Scripted {
+        answer: Mutex::default(),
+        seen: Mutex::default(),
+        gate: None,
+    });
+    let app = app_with(model.clone());
+    // The first list is the default; give the task somewhere better to go.
+    app.post("/v1/lists", json!({ "name": "Inbox" })).await;
+    let shopping = support::id(&app.post("/v1/lists", json!({ "name": "Shopping" })).await);
+    *model.answer.lock().unwrap() = Suggestion {
+        title: Some("Buy milk".into()),
+        remind_date: Some("2099-01-01".into()),
+        list_id: Some(shopping.clone()),
+        ..Suggestion::default()
+    };
+
+    let id = app
+        .task(json!({ "title": "remind me to buy milk, shopping list" }))
+        .await;
+    let task = curated(&app, &id).await;
+    assert_eq!(task["title"], "Buy milk");
+    assert_eq!(task["remind_at"], "2099-01-01T09:00:00.000Z");
+    assert_eq!(task["list_id"], shopping);
+
+    let events = app.get(&format!("/v1/tasks/{id}/events")).await;
+    let by_curator: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["actor"] == "curator")
+        .map(|e| &e["kind"])
+        .collect();
+    assert_eq!(by_curator, [&json!("updated"), &json!("moved")]);
 }
