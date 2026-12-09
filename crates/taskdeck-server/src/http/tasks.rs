@@ -8,6 +8,7 @@ use taskdeck_core::api::{
 };
 
 use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created};
+use crate::db::tokens::TokenKind;
 use crate::db::{events, tasks};
 use crate::error::AppResult;
 use crate::openapi::{BadRequest, Conflict, Invalid, NotFound};
@@ -32,7 +33,10 @@ pub async fn get(State(app): State<AppState>, ApiPath(id): ApiPath<String>) -> A
 }
 
 /// Creates a task. A top-level task goes first in its list; a subtask goes
-/// last under its parent.
+/// last under its parent. When the server has a curator, a task created with a
+/// device token is then tidied in the background: dates and urgency in the
+/// title move into fields, and it may be filed under an existing project,
+/// category or tag. The change arrives through `/v1/changes` like any other.
 #[utoipa::path(post, operation_id = "createTask", path = "/v1/tasks", tag = "tasks", request_body = NewTask,
     responses(
         (status = 201, body = Task),
@@ -46,9 +50,13 @@ pub async fn create(
     AuthedActor(actor): AuthedActor,
     ApiJson(input): ApiJson<NewTask>,
 ) -> AppResult<Created<Task>> {
-    app.db
-        .write(|w| tasks::create(w, &actor.name, input))
-        .map(Created)
+    // Imports and agents send structured tasks; people type in a hurry.
+    let curate = actor.kind == TokenKind::Device && input.external_id.is_none();
+    let task = app.db.write(|w| tasks::create(w, &actor.name, input))?;
+    if curate && let Some(curator) = &app.curator {
+        curator.submit(task.id.clone());
+    }
+    Ok(Created(task))
 }
 
 /// Changes some of a task's fields. Absent fields are left alone, and `null`

@@ -4,14 +4,17 @@
 //! * [`http`] maps requests to `db` calls and results to responses.
 //! * [`openapi`] describes the API, generated from the handlers.
 //! * [`backup`] snapshots the database to an S3-compatible bucket and restores it.
+//! * [`curator`] has Claude tidy tasks people add from their devices.
 //!
 //! The binary (`main.rs`) adds the command line: `serve`, `token …`,
 //! `backup …` and `openapi`.
 
 pub mod backup;
 pub mod config;
+pub mod curator;
 pub mod db;
 pub mod error;
 mod hex;
 pub mod http;
+mod https;
 pub mod openapi;

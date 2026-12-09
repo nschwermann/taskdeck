@@ -1,20 +1,17 @@
 //! A minimal client for an S3-compatible bucket: put, get, list and delete.
 //!
 //! Requests are blocking (`ureq`) and run on a short-lived blocking thread, so
-//! the server's single async thread never waits on the network. TLS uses
-//! `rustls` with the `ring` provider and compiled-in WebPKI roots, so the
-//! container needs no CA bundle.
+//! the server's single async thread never waits on the network. The client is
+//! [`crate::https::agent`].
 
 use std::fs::File;
 use std::io::Read;
-use std::sync::Arc;
 use std::time::Duration;
 
 use time::OffsetDateTime;
 use time::macros::format_description;
 use ureq::Agent;
 use ureq::http::Response;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use super::BackupError;
 use super::sigv4::{self, Credentials, EMPTY_PAYLOAD_SHA256};
@@ -59,22 +56,7 @@ impl Store {
                 ))
             })?
             .to_owned();
-        // `ring` builds anywhere without cmake, which keeps the static musl
-        // build simple. rustls deprecated it for lacking post-quantum key
-        // exchange; that matters little for uploading backups.
-        #[allow(deprecated, reason = "ring is the provider that builds cleanly for musl")]
-        let crypto = rustls::crypto::ring::default_provider();
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::WebPki)
-            .unversioned_rustls_crypto_provider(Arc::new(crypto))
-            .build();
-        let agent = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(REQUEST_TIMEOUT))
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
+        let agent = crate::https::agent(REQUEST_TIMEOUT);
         Ok(Self {
             agent,
             config: StoreConfig { endpoint, ..config },

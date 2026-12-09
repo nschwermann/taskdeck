@@ -17,6 +17,25 @@ import Testing
         #expect(await remote.calls == ["changes 0"])
     }
 
+    @Test func pullsAgainSoonAfterAddingSoTheTidiedTaskShows() async throws {
+        let remote = FakeRemote()
+        let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([])),
+                                  followUpSyncs: [.milliseconds(20)])
+        let added = try #require(await store.add(TaskDraft(title: "dentist tmrw", listID: nil)))
+        // What the server's curator would send back.
+        var tidied = added
+        tidied.title = "Dentist"
+        tidied.dueDate = day("2026-12-09")
+        var changes = ChangeSet(cursor: 2)
+        changes.tasks = [tidied]
+        await remote.queue(changes)
+        for _ in 0..<100 where store.task(added.id)?.title != "Dentist" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.task(added.id)?.title == "Dentist")
+        #expect(store.task(added.id)?.dueDate == day("2026-12-09"))
+    }
+
     @Test func startsFromTheSavedCopy() {
         let store = TaskdeckStore(remote: FakeRemote(), persistence: MemoryPersistence(snapshot([task("cached")])))
         #expect(store.task("cached") != nil)

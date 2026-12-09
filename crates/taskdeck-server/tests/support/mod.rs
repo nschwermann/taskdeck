@@ -1,4 +1,6 @@
 //! A test client that drives the real router in memory, no sockets involved.
+//! Each test binary uses a different part of it.
+#![allow(dead_code)]
 
 use axum::Router;
 use axum::body::Body;
@@ -19,7 +21,12 @@ pub struct TestApp {
 impl TestApp {
     /// A fresh in-memory server with one device token named `test`.
     pub fn new() -> Self {
-        let state = AppState::new(Db::open_in_memory().unwrap());
+        Self::with(|state| state)
+    }
+
+    /// Like [`TestApp::new`], letting `configure` change the state first.
+    pub fn with(configure: impl FnOnce(AppState) -> AppState) -> Self {
+        let state = configure(AppState::new(Db::open_in_memory().unwrap()));
         let (_, token) = state
             .db
             .read(|conn| tokens::create(conn, "test", TokenKind::Device))

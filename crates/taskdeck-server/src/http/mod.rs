@@ -27,6 +27,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 pub use self::auth::AuthedActor;
+use crate::curator::Curator;
 use crate::db::Db;
 use crate::error::AppError;
 
@@ -35,12 +36,26 @@ use crate::error::AppError;
 pub struct AppState {
     /// The database.
     pub db: Arc<Db>,
+    /// Tidies new tasks from devices, if it's on.
+    pub curator: Option<Curator>,
 }
 
 impl AppState {
     /// Wraps a database for sharing across requests.
     pub fn new(db: Db) -> Self {
-        Self { db: Arc::new(db) }
+        Self {
+            db: Arc::new(db),
+            curator: None,
+        }
+    }
+
+    /// Hands new tasks from devices to `curator`.
+    #[must_use]
+    pub fn with_curator(self, curator: Curator) -> Self {
+        Self {
+            curator: Some(curator),
+            ..self
+        }
     }
 }
 

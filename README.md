@@ -27,12 +27,13 @@ flowchart LR
     cli -- "HTTPS + bearer token" --> server
     server -. generates .-> spec
     spec -. generates .-> kit
+    server -. "optional: tidy new tasks" .-> claude["Claude API"]
 ```
 
 | Part | Path | What it is |
 | --- | --- | --- |
 | `taskdeck-core` | [`crates/taskdeck-core`](crates/taskdeck-core) | Domain types and rules with no I/O: validated slugs, dates and colours, sibling ordering, and the API's wire types. |
-| `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus token management and off-site backups. |
+| `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus token management, off-site backups and an optional curator that has Claude tidy new tasks. |
 | `taskdeck-cli` | [`crates/taskdeck-cli`](crates/taskdeck-cli) | The `taskdeck` command, for people and agents. |
 | OpenAPI contract | [`api/openapi.yaml`](api/openapi.yaml) | Generated from the server's code. A test fails if it drifts. |
 | TaskdeckKit | [`apple/TaskdeckKit`](apple/TaskdeckKit) | Swift package: the client generated from the contract at build time, the sync engine, the local store and app state. |
@@ -87,6 +88,14 @@ Backups to an S3-compatible bucket (Cloudflare R2, AWS S3, MinIO…) turn on whe
 | `TASKDECK_BACKUP_INTERVAL_SECS` | `3600` | How often to check for changes. A snapshot is taken only if something changed. |
 | `TASKDECK_BACKUP_KEEP` | `168` | How many snapshots to keep (a week of hourly ones). |
 
+The curator turns on when `TASKDECK_CURATOR_API_KEY` is set. A few seconds after you add a task from the app, it asks Claude to move dates, times and urgency out of the title into fields ("call plumber tmrw 9am urgent" becomes "Call plumber", due tomorrow at 09:00, priority 3), shorten the title, and file the task under a project, category or tag you already have. It only fills in what you left empty, and it never creates projects or tags. A task you edit before it answers is left alone. Tasks from agent tokens and imports are skipped, since they arrive structured. Each tidy-up shows in the task's history as the actor `curator`, with the title it replaced.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TASKDECK_CURATOR_API_KEY` | — | An Anthropic API key. Setting it turns the curator on. |
+| `TASKDECK_CURATOR_MODEL` | `claude-sonnet-5-5` | The Claude model to ask. |
+| `TASKDECK_TIME_ZONE` | `UTC` | Your IANA time zone, such as `America/Chicago`, so "tomorrow" means your tomorrow. |
+
 ### Backups and restore
 
 ```sh
@@ -103,7 +112,7 @@ If the database file is missing when `serve` starts and backups are configured, 
 1. Create a service from this repository. Railway builds the `Dockerfile`.
 2. Add a volume mounted at `/data`.
 3. Set the health check path to `/healthz`. Leave App Sleeping off: the server idles at about 1.4 MiB, so sleeping saves almost nothing, and it would pause the backup timer.
-4. Set the `TASKDECK_BACKUP_*` variables above.
+4. Set the `TASKDECK_BACKUP_*` variables above, and the curator's if you want it.
 5. Create tokens over SSH: `railway ssh -- /taskdeck-server token create mac`.
 
 ### Tokens
@@ -162,7 +171,7 @@ ln -s "$PWD/skills/taskdeck" ~/.claude/skills/taskdeck
 Native SwiftUI apps for macOS 15+ and iOS 18+, built on [TaskdeckKit](apple/TaskdeckKit). They keep a full local copy, so they open instantly, then pull `GET /v1/changes` on launch, when they come to the front, and every minute while they're there. Edits show at once and roll back with a banner if the server refuses them.
 
 - **Views:** Today (overdue and due today), Upcoming (by day), each list in its own order with subtasks under their parents, and one view per project and category.
-- **Quick add:** type `Pay rent @fri @09:30 !2 #proj/home #bills` and the date, time, priority, project and tag are filled in.
+- **Quick add:** type `Pay rent @fri @09:30 !2 #proj/home #bills` and the date, time, priority, project and tag are filled in. With the curator on, plain words work too: "pay rent friday 9:30" is tidied on the server, and the app pulls the result a few seconds after you add it.
 - **Reminders** are local notifications, rescheduled on each device after every sync, so they fire with the app closed.
 - **macOS:** keyboard first (⌘N new task, Space to complete, ⌫ to delete, ⌘R to sync), an inspector for the selected task, and a menu bar extra with quick add and today's tasks.
 

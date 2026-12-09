@@ -69,6 +69,19 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<Task> {
     rows::first(stmt.query([id])?, from_row)?.ok_or(AppError::NotFound("task"))
 }
 
+/// The tags on live tasks, alphabetically, at most `limit` of them.
+pub fn tags_in_use(conn: &Connection, limit: usize) -> AppResult<Vec<Slug>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT tag.value FROM tasks t, json_each(t.tags) tag
+         WHERE t.deleted_at IS NULL ORDER BY tag.value LIMIT ?1",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let tags = stmt
+        .query_map([limit], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(tags.into_iter().filter_map(|tag| Slug::parse(tag).ok()).collect())
+}
+
 /// Live tasks matching `query`, in display order: by list, then each
 /// top-level task followed by its subtasks.
 pub fn list(conn: &Connection, query: &TaskQuery) -> AppResult<Vec<Task>> {
@@ -376,6 +389,18 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
 
 /// Applies a partial update and records which fields changed.
 pub fn update(w: &mut Writer<'_>, actor: &str, id: &str, input: TaskPatch) -> AppResult<Task> {
+    update_noting(w, actor, id, input, serde_json::Map::new())
+}
+
+/// Like [`update`], adding `note` to the recorded event's data alongside the
+/// changed fields. The curator uses it to keep the title it replaced.
+pub fn update_noting(
+    w: &mut Writer<'_>,
+    actor: &str,
+    id: &str,
+    input: TaskPatch,
+    mut note: serde_json::Map<String, serde_json::Value>,
+) -> AppResult<Task> {
     let mut task = get(w.conn(), id)?;
     let mut changed: Vec<&'static str> = Vec::new();
 
@@ -441,7 +466,8 @@ pub fn update(w: &mut Writer<'_>, actor: &str, id: &str, input: TaskPatch) -> Ap
         return Ok(task);
     }
     save(w, &mut task)?;
-    events::record(w, id, EventKind::Updated, actor, json!({ "fields": changed }))?;
+    note.insert("fields".to_owned(), json!(changed));
+    events::record(w, id, EventKind::Updated, actor, serde_json::Value::Object(note))?;
     Ok(task)
 }
 

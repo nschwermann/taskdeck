@@ -477,7 +477,10 @@ paths:
       - tasks
       summary: |-
         Creates a task. A top-level task goes first in its list; a subtask goes
-        last under its parent.
+        last under its parent. When the server has a curator, a task created with a
+        device token is then tidied in the background: dates and urgency in the
+        title move into fields, and it may be filed under an existing project,
+        category or tag. The change arrives through `/v1/changes` like any other.
       operationId: createTask
       requestBody:
         content:

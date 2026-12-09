@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use taskdeck_server::backup::{self, BackupConfig, Backups};
+use taskdeck_server::curator::claude::Claude;
+use taskdeck_server::curator::{Curator, CuratorConfig};
 use taskdeck_server::db::Db;
 use taskdeck_server::db::tokens::{self, TokenKind};
 use taskdeck_server::http::{self, AppState};
@@ -121,8 +123,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 Some(config) => Some(prepare_backups(&cli.db, config).map_err(|e| e.to_string())?),
                 None => None,
             };
+            let curator = CuratorConfig::from_env().map_err(|e| e.to_string())?;
             let db = open(&cli.db)?;
-            serve(db, &cli.db, addr, backups).map_err(|e| e.to_string())
+            serve(db, &cli.db, addr, backups, curator).map_err(|e| e.to_string())
         }
         Command::Token { action } => manage_tokens(&open(&cli.db)?, action).map_err(|e| e.to_string()),
     }
@@ -226,23 +229,31 @@ fn manage_tokens(db: &Db, action: TokenAction) -> taskdeck_server::error::AppRes
 }
 
 /// Serves the API on a single-threaded runtime until SIGINT or SIGTERM,
-/// backing up in the background if `backups` is set.
+/// backing up in the background if `backups` is set and tidying new tasks if
+/// `curator` is.
 ///
 /// One thread is all one person's traffic needs, and every extra worker
-/// thread would cost memory. Backups borrow a blocking thread only while one
-/// runs.
+/// thread would cost memory. Backups and the curator borrow a blocking thread
+/// only while a request is in flight.
 fn serve(
     db: Db,
     db_path: &Path,
     addr: SocketAddr,
     backups: Option<(Backups, std::time::Duration)>,
+    curator: Option<CuratorConfig>,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()?;
     runtime.block_on(async {
-        let state = AppState::new(db);
+        let mut state = AppState::new(db);
+        if let Some(config) = curator {
+            tracing::info!(model = %config.model, time_zone = ?config.time_zone.iana_name(), "curator on");
+            let model = Arc::new(Claude::new(&config));
+            let curator = Curator::start(Arc::clone(&state.db), model, config.time_zone);
+            state = state.with_curator(curator);
+        }
         if let Some((backups, interval)) = backups {
             tokio::spawn(backup::run(
                 Arc::new(backups),

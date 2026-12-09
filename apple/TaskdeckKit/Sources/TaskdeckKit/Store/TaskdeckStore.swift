@@ -24,11 +24,23 @@ public final class TaskdeckStore {
     private let reminders: (any ReminderScheduling)?
     /// Tasks with a write in flight; pulls leave them alone.
     private var pending: Set<String> = []
+    /// The pauses between the extra pulls after an add.
+    private let followUpSyncs: [Duration]
 
-    public init(remote: any TaskdeckRemote, persistence: any SnapshotPersistence, reminders: (any ReminderScheduling)? = nil) {
+    /// - Parameter followUpSyncs: After adding a task, pull again after each of
+    ///   these pauses in turn. A server with a curator tidies new tasks a few
+    ///   seconds after they arrive, and this brings the tidied version back
+    ///   without waiting for the next regular sync.
+    public init(
+        remote: any TaskdeckRemote,
+        persistence: any SnapshotPersistence,
+        reminders: (any ReminderScheduling)? = nil,
+        followUpSyncs: [Duration] = [.seconds(4), .seconds(8)]
+    ) {
         self.remote = remote
         self.persistence = persistence
         self.reminders = reminders
+        self.followUpSyncs = followUpSyncs
         self.snapshot = persistence.load() ?? Snapshot()
     }
 
@@ -78,10 +90,25 @@ public final class TaskdeckStore {
             let task = try await remote.createTask(draft)
             snapshot.tasks[task.id] = task
             persist()
+            pullSoon()
             return task
         } catch {
             report(error)
             return nil
+        }
+    }
+
+    /// Pulls again after each of ``followUpSyncs``, to pick up the server's
+    /// tidy-up of a task just added.
+    private func pullSoon() {
+        guard !followUpSyncs.isEmpty else { return }
+        let pauses = followUpSyncs
+        Task { [weak self] in
+            for pause in pauses {
+                try? await Task.sleep(for: pause)
+                guard let self else { return }
+                await self.sync()
+            }
         }
     }
 

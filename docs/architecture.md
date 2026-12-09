@@ -51,6 +51,8 @@ Every request carries a bearer token, and every token has a name (`mac`, `claude
 - as `created_by` on new tasks;
 - as `actor` on every entry in `task_events`, which logs created, updated (with the changed fields), moved, completed, reopened, deleted, and client-reported events such as `agent_launched`.
 
+The curator's edits are recorded under the actor `curator`. When it rewrites a title, its `updated` event also keeps the old one as `title_was`.
+
 ## Memory budget
 
 The server is meant to run on a metered host where RAM is the main cost, so these choices are deliberate:
@@ -63,6 +65,7 @@ The server is meant to run on a metered host where RAM is the main cost, so thes
 | A static musl binary on `busybox` | No runtime libraries or daemons; a 5.4 MB image. Busybox adds only `sh`, which hosts such as `railway ssh` need to run admin commands. |
 | Backups in-process | A sidecar such as Litestream would roughly double resident memory. |
 | Hand-written SigV4 over `ureq` + `rustls`/`ring` | An AWS SDK would pull in a second async stack. The client is built only when a backup runs. |
+| The curator over the same `ureq` client | One queue and one task on the existing runtime. A request borrows a blocking thread only while it is in flight, so an idle curator costs almost nothing. The time zone database is compiled in (about 400 KB of binary, not RAM), since the image has no `/usr/share/zoneinfo`. |
 
 Measured figures are in the [README](../README.md#memory).
 
@@ -77,6 +80,18 @@ Measured figures are in the [README](../README.md#memory).
 - **Restore:** a snapshot is downloaded, decompressed and checked (`PRAGMA integrity_check`, and a schema version this build understands) before it replaces anything. `serve` restores the newest snapshot by itself when the database file is missing; if the bucket can't be reached then, it refuses to start rather than come up empty.
 
 Tests cover the signature against AWS's published examples and the whole round trip against an in-process fake bucket.
+
+## Curator
+
+[`curator`](../crates/taskdeck-server/src/curator/mod.rs) tidies tasks that people add from their devices. It is off unless `TASKDECK_CURATOR_API_KEY` is set.
+
+- **Which tasks:** `POST /v1/tasks` from a `device` token, without an `external_id`, queues the new task's id after the create commits. Agents and imports send structured tasks, so they are skipped. The queue holds 64 ids. If it is full, the task stays as typed.
+- **The request:** one Claude Messages API call per task ([`claude.rs`](../crates/taskdeck-server/src/curator/claude.rs)). It sends the task, the date and time it was added in `TASKDECK_TIME_ZONE`, and the existing projects, categories and tags. The reply is constrained by structured outputs to a fixed JSON schema in which every field is nullable. Effort is `low`, since this is extraction, not reasoning. The system prompt and schema never change, so they can be cached.
+- **Nothing is trusted:** [`plan`](../crates/taskdeck-server/src/curator/mod.rs) keeps only valid values that fill something empty. A date or time goes in only if the task has none, a priority only if it is 0, a project, category or tag only if it already exists, and notes are appended, never replaced.
+- **Races:** the change is applied in one write transaction, and only if the task's `rev` is unchanged and it is still open. Edits made while Claude was answering win.
+- **Clients** see the change through `/v1/changes` like any other edit. TaskdeckKit pulls twice in the 12 seconds after an add, so the tidied task appears almost at once.
+
+Tests cover `plan`'s rules, the reply parsing, and the whole path through the router with a scripted model in place of Claude.
 
 ## Apple clients
 
