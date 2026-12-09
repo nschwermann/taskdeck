@@ -3,9 +3,11 @@
 ```
 apple/
   TaskdeckKit/        Swift package: generated client, sync, local store, app state (+ tests)
-  Taskdeck/Shared/    SwiftUI views used by both apps
-  Taskdeck/macOS/     The Mac app: window, commands, menu bar extra
+  Taskdeck/Shared/    SwiftUI views used by both apps, dictation, the Siri "Add Task" intent
+  Taskdeck/Intents/   Code shared with the widget extension: the "Dictate a Task" intent
+  Taskdeck/macOS/     The Mac app: window, commands, menu bar extra, dictation hotkey and panel
   Taskdeck/iOS/       The iOS app
+  Taskdeck/Widgets/   iOS widget extension: the dictation widget and Control Center control
   Taskdeck/Resources/ Asset catalog (icon rendered by Scripts/make-icon.swift)
   project.yml         XcodeGen spec; the .xcodeproj is generated, not checked in
   Config/             Base.xcconfig, plus your gitignored Local.xcconfig

@@ -68,6 +68,7 @@ struct TaskListView: View {
             }
         }
         .refreshable { await store.sync() }
+        .syncStatusToolbar()
         .focusedSceneValue(\.newTaskAction) { quickAddFocused = true }
     }
 
@@ -139,7 +140,7 @@ struct TaskListView: View {
     }
 }
 
-/// A one-line field that adds a task on Return.
+/// A one-line field that adds a task on Return, with a button to say it instead.
 struct QuickAddField: View {
     @Binding var text: String
     var focused: FocusState<Bool>.Binding
@@ -159,6 +160,12 @@ struct QuickAddField: View {
                     text = ""
                     focused.wrappedValue = true
                 }
+            Button { DictationRequest.shared.request() } label: {
+                Label("Dictate a Task", systemImage: "mic")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("Dictate a task")
         }
         .padding(.vertical, 4)
     }

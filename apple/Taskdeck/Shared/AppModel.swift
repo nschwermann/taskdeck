@@ -17,6 +17,10 @@ final class AppModel {
 
     init() {
         if let saved = credentials.load() { open(saved) }
+        // Siri or a shortcut added a task: show it now, not at the next sync.
+        NotificationCenter.default.addObserver(forName: .taskdeckChangedElsewhere, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.syncNow() }
+        }
     }
 
     /// Checks the server and token, then signs in.

@@ -34,6 +34,7 @@ func snapshot(_ tasks: [TaskItem], lists: [TaskList] = [TaskList(id: "inbox", na
 actor FakeRemote: TaskdeckRemote {
     var changeSets: [ChangeSet] = []
     var failNextWrite: (any Error)?
+    var failNextPull: (any Error)?
     private(set) var calls: [String] = []
     private var tasks: [String: TaskItem] = [:]
 
@@ -42,10 +43,15 @@ actor FakeRemote: TaskdeckRemote {
     }
 
     func failNext(with error: any Error) { failNextWrite = error }
+    func failNextPull(with error: any Error) { failNextPull = error }
     func queue(_ changes: ChangeSet) { changeSets.append(changes) }
 
     func changes(since cursor: Int64) async throws -> ChangeSet {
         calls.append("changes \(cursor)")
+        if let error = failNextPull {
+            failNextPull = nil
+            throw error
+        }
         return changeSets.isEmpty ? ChangeSet(cursor: cursor) : changeSets.removeFirst()
     }
 

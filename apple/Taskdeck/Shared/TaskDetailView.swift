@@ -21,6 +21,7 @@ struct TaskDetailView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .syncStatusToolbar()
         .onAppear(perform: load)
         .onChange(of: store.task(taskID)) { _, latest in
             // Take the server's version unless this view holds unsaved edits.

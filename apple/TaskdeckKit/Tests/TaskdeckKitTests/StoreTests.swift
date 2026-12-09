@@ -93,4 +93,32 @@ import Testing
         #expect(store.needsSignIn)
         #expect(store.task("a") != nil)
     }
+
+    @Test func theStatusShowsTheLastSave() async {
+        let remote = FakeRemote(tasks: [task("a")])
+        let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([task("a")])))
+        #expect(store.syncStatus == .notYet)
+        var edited = store.task("a")!
+        edited.title = "renamed"
+        await store.save(edited)
+        #expect(store.savesInFlight == 0)
+        guard case .upToDate = store.syncStatus else {
+            Issue.record("expected up to date, got \(store.syncStatus)")
+            return
+        }
+    }
+
+    @Test func anUnreachableServerShowsOfflineWithoutABanner() async {
+        let remote = FakeRemote()
+        await remote.failNextPull(with: URLError(.notConnectedToInternet))
+        let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([])))
+        await store.sync()
+        #expect(store.syncStatus == .offline)
+        #expect(store.banner == nil)
+        await store.sync()
+        guard case .upToDate = store.syncStatus else {
+            Issue.record("expected up to date, got \(store.syncStatus)")
+            return
+        }
+    }
 }

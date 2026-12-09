@@ -52,6 +52,14 @@ struct SidebarView: View {
         .navigationTitle("Taskdeck")
         #if os(macOS)
         .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+        .safeAreaInset(edge: .bottom) {
+            SyncStatusView()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+        }
+        #else
+        .syncStatusToolbar()
         #endif
         .refreshable { await store.sync() }
         #if os(iOS)

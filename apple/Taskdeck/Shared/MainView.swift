@@ -6,6 +6,9 @@ struct MainView: View {
     @Environment(TaskdeckStore.self) private var store
     @State private var view: SmartView? = .today
     @State private var selectedTask: String?
+    #if os(iOS)
+    @State private var dictation: Dictation?
+    #endif
 
     var body: some View {
         NavigationSplitView {
@@ -28,5 +31,15 @@ struct MainView: View {
         .onChange(of: store.needsSignIn) {
             if store.needsSignIn { store.banner = "The server rejected the token. Sign in again in Settings." }
         }
+        #if os(iOS)
+        .onChange(of: DictationRequest.shared.isPending, initial: true) {
+            if DictationRequest.shared.take() { dictation = Dictation(store: store) }
+        }
+        .sheet(item: $dictation) { dictation in
+            DictationView(dictation: dictation) { self.dictation = nil }
+                .presentationDetents([.height(230)])
+                .presentationDragIndicator(.visible)
+        }
+        #endif
     }
 }

@@ -4,11 +4,15 @@ import UserNotifications
 
 @main
 struct TaskdeckMacApp: App {
-    @State private var model = AppModel()
+    @State private var model: AppModel
+    @State private var dictation: MacDictation
     @Environment(\.scenePhase) private var phase
 
     init() {
         UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        let model = AppModel()
+        _model = State(initialValue: model)
+        _dictation = State(initialValue: MacDictation(model: model))
     }
 
     var body: some Scene {
@@ -16,6 +20,9 @@ struct TaskdeckMacApp: App {
             RootView()
                 .environment(model)
                 .frame(minWidth: 760, minHeight: 460)
+                .onOpenURL { url in
+                    if AppLink(url) == .dictate { DictationRequest.shared.request() }
+                }
         }
         .commands { TaskCommands(model: model) }
         .onChange(of: phase, initial: true) {
@@ -35,6 +42,7 @@ struct TaskdeckMacApp: App {
         Settings {
             SettingsView()
                 .environment(model)
+                .environment(dictation)
         }
     }
 }

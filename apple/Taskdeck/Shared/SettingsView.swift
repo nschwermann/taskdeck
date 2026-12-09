@@ -5,6 +5,9 @@ import UserNotifications
 /// The server, sync status, notifications and signing out.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    #if os(macOS)
+    @Environment(MacDictation.self) private var dictation
+    #endif
     @State private var notifications: UNAuthorizationStatus = .notDetermined
     @State private var confirmSignOut = false
 
@@ -23,6 +26,19 @@ struct SettingsView: View {
                     Button("Sync Now") { Task { await model.syncNow() } }
                         .disabled(store.isSyncing)
                 }
+                #if os(macOS)
+                Section {
+                    LabeledContent("Dictate a task") {
+                        ShortcutRecorder(shortcut: Bindable(dictation).shortcut)
+                    }
+                } header: {
+                    Text("Voice")
+                } footer: {
+                    Text(dictation.shortcutIsTaken
+                        ? "Another app already uses that shortcut. Pick a different one."
+                        : "Press the shortcut anywhere, say the task, and pause. Taskdeck adds it. Esc cancels.")
+                }
+                #endif
                 Section {
                     LabeledContent("Notifications", value: notificationText)
                     if notifications == .notDetermined {

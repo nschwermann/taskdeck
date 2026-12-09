@@ -14,6 +14,12 @@ public final class TaskdeckStore {
     public private(set) var isSyncing = false
     /// When the last pull finished.
     public private(set) var lastSynced: Date?
+    /// Writes sent to the server and not yet answered.
+    public private(set) var savesInFlight = 0
+    /// When the server last confirmed a write.
+    public private(set) var lastSaved: Date?
+    /// True when the last call couldn't reach the server at all.
+    public private(set) var isOffline = false
     /// An error for the person to see, cleared by the UI once shown.
     public var banner: String?
     /// True once the server has rejected the token; the UI should ask for a new one.
@@ -59,6 +65,15 @@ public final class TaskdeckStore {
     /// The list new tasks go to when none is chosen: the first one.
     public var defaultList: TaskList? { snapshot.sortedLists.first }
 
+    /// What the app is doing with the server, for a status line.
+    public var syncStatus: SyncStatus {
+        if savesInFlight > 0 { return .saving }
+        if isOffline { return .offline }
+        if isSyncing { return .syncing }
+        let last = [lastSynced, lastSaved].compactMap(\.self).max()
+        return last.map(SyncStatus.upToDate) ?? .notYet
+    }
+
     // MARK: Syncing
 
     /// Pulls every change since the last pull and saves the result.
@@ -70,6 +85,7 @@ public final class TaskdeckStore {
             let changes = try await remote.changes(since: snapshot.cursor)
             snapshot.apply(changes, keeping: pending)
             lastSynced = .now
+            isOffline = false
             needsSignIn = false
             persist()
         } catch {
@@ -87,7 +103,7 @@ public final class TaskdeckStore {
         guard !draft.title.isEmpty else { return nil }
         if draft.listID == nil && draft.parentID == nil { draft.listID = defaultList?.id }
         do {
-            let task = try await remote.createTask(draft)
+            let task = try await saving { try await remote.createTask(draft) }
             snapshot.tasks[task.id] = task
             persist()
             pullSoon()
@@ -150,11 +166,14 @@ public final class TaskdeckStore {
         pending.insert(edited.id)
         defer { pending.remove(edited.id) }
         do {
-            var latest = original
-            if let listID = edit.listID { latest = try await remote.moveTask(id: edited.id, toList: listID) }
-            if !edit.patch.isEmpty { latest = try await remote.updateTask(id: edited.id, TaskEditPayload(edit: edit)) }
-            if let done = edit.isDone {
-                latest = try await done ? remote.completeTask(id: edited.id) : remote.reopenTask(id: edited.id)
+            let latest = try await saving { [remote] in
+                var latest = original
+                if let listID = edit.listID { latest = try await remote.moveTask(id: edited.id, toList: listID) }
+                if !edit.patch.isEmpty { latest = try await remote.updateTask(id: edited.id, TaskEditPayload(edit: edit)) }
+                if let done = edit.isDone {
+                    latest = try await done ? remote.completeTask(id: edited.id) : remote.reopenTask(id: edited.id)
+                }
+                return latest
             }
             snapshot.tasks[edited.id] = latest
             persist()
@@ -175,7 +194,7 @@ public final class TaskdeckStore {
         snapshot.tasks[id] = nil
         for child in children { snapshot.tasks[child.id] = nil }
         do {
-            try await remote.deleteTask(id: id)
+            try await saving { try await remote.deleteTask(id: id) }
             persist()
         } catch {
             snapshot.tasks[id] = original
@@ -190,7 +209,7 @@ public final class TaskdeckStore {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
         do {
-            let list = try await remote.createList(name: name)
+            let list = try await saving { try await remote.createList(name: name) }
             snapshot.lists[list.id] = list
             persist()
             return list
@@ -209,6 +228,16 @@ public final class TaskdeckStore {
 
     // MARK: Helpers
 
+    /// Runs one write, counting it in ``savesInFlight`` for the status line.
+    private func saving<T: Sendable>(_ write: () async throws -> T) async throws -> T {
+        savesInFlight += 1
+        defer { savesInFlight -= 1 }
+        let result = try await write()
+        lastSaved = .now
+        isOffline = false
+        return result
+    }
+
     private func persist() {
         try? persistence.save(snapshot)
         let tasks = Array(snapshot.tasks.values)
@@ -217,8 +246,10 @@ public final class TaskdeckStore {
 
     private func report(_ error: any Error, quietly: Bool = false) {
         if case RemoteError.unauthorized = error { needsSignIn = true }
-        // A failed background pull while offline isn't worth a banner.
-        if quietly, (error as? URLError) != nil { return }
+        let unreachable = (error as? URLError) != nil
+        if unreachable { isOffline = true }
+        // A failed background pull while offline shows in the status line, not a banner.
+        if quietly, unreachable { return }
         banner = error.localizedDescription
     }
 }
