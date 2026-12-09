@@ -63,22 +63,25 @@ pub struct Unauthorized(#[allow(dead_code)] Problem);
         http::health,
         http::lists::all, http::lists::get, http::lists::create, http::lists::update, http::lists::delete,
         http::tasks::all, http::tasks::get, http::tasks::create, http::tasks::update, http::tasks::delete,
-        http::tasks::complete, http::tasks::reopen, http::tasks::move_task,
+        http::tasks::complete, http::tasks::reopen, http::tasks::skip, http::tasks::move_task,
         http::tasks::events, http::tasks::record_event,
         http::projects::all, http::projects::get, http::projects::create,
         http::projects::update, http::projects::delete,
         http::categories::all, http::categories::get, http::categories::create,
         http::categories::update, http::categories::delete,
+        http::blocks::all, http::blocks::get, http::blocks::create, http::blocks::update,
+        http::blocks::delete, http::blocks::skip, http::blocks::agenda,
         http::changes::since,
     ),
     components(schemas(Problem, StatusFilter, DueDate), responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized)),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &OptionalBodies),
     security(("bearer" = [])),
     tags(
         (name = "tasks", description = "Tasks and subtasks"),
         (name = "lists", description = "Task lists"),
         (name = "projects", description = "Projects a task can belong to"),
         (name = "categories", description = "Categories a task can belong to"),
+        (name = "blocks", description = "Time blocks, and the agenda of a day"),
         (name = "sync", description = "Keeping a local copy up to date"),
         (name = "meta", description = "Server status"),
     ),
@@ -113,6 +116,32 @@ impl Modify for SecurityAddon {
                     "401".to_owned(),
                     utoipa::openapi::Ref::from_response_name("Unauthorized").into(),
                 );
+            }
+        }
+    }
+}
+
+/// Marks the bodies of the operations that accept none at all as optional.
+/// (`Option<T>` as a body would be a `oneOf` with null, which the Swift
+/// generator drops.)
+struct OptionalBodies;
+
+/// Operations whose body may be left out; see `http::OptionalJson`.
+const OPTIONAL_BODIES: &[&str] = &["completeTask", "reopenTask", "skipTask"];
+
+impl Modify for OptionalBodies {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for item in openapi.paths.paths.values_mut() {
+            let Some(operation) = item.post.as_mut() else {
+                continue;
+            };
+            if operation
+                .operation_id
+                .as_deref()
+                .is_some_and(|id| OPTIONAL_BODIES.contains(&id))
+                && let Some(body) = operation.request_body.as_mut()
+            {
+                body.required = Some(utoipa::openapi::Required::False);
             }
         }
     }

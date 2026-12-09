@@ -150,7 +150,9 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let curator = CuratorConfig::from_env().map_err(|e| e.to_string())?;
             let oauth = OAuthConfig::from_env()?;
-            let db = open(&cli.db)?;
+            let zone_name = std::env::var("TASKDECK_TIME_ZONE").ok().filter(|z| !z.is_empty());
+            let zone = config::time_zone(zone_name.as_deref())?;
+            let db = open(&cli.db)?.with_time_zone(zone);
             serve(db, &cli.db, addr, backups, curator, oauth).map_err(|e| e.to_string())
         }
         Command::Token { action } => manage_tokens(&open(&cli.db)?, action).map_err(|e| e.to_string()),

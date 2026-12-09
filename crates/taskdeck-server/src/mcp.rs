@@ -25,11 +25,14 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use taskdeck_core::api::{MoveTask, NewTask, TaskPatch, TaskQuery, TaskStatus};
+use taskdeck_core::api::{
+    AgendaQuery, BlockPatch, BlockQuery, MoveTask, NewBlock, NewTask, Occurrence, SkipBlock, TaskPatch,
+    TaskQuery, TaskStatus,
+};
 use utoipa::OpenApi;
 
 use crate::db::tokens::Actor;
-use crate::db::{Db, categories, events, lists, projects, tasks};
+use crate::db::{Db, blocks, categories, events, lists, projects, tasks};
 use crate::error::AppError;
 use crate::openapi::ApiDoc;
 
@@ -52,12 +55,19 @@ const TOOLS: &[(&str, &str, Effect)] = &[
     ("create_task", "createTask", Effect::Writes),
     ("update_task", "updateTask", Effect::Writes),
     ("complete_task", "completeTask", Effect::Writes),
+    ("skip_task", "skipTask", Effect::Writes),
     ("reopen_task", "reopenTask", Effect::Writes),
     ("move_task", "moveTask", Effect::Writes),
     ("delete_task", "deleteTask", Effect::Deletes),
     ("list_lists", "listLists", Effect::Reads),
     ("list_projects", "listProjects", Effect::Reads),
     ("list_categories", "listCategories", Effect::Reads),
+    ("get_agenda", "getAgenda", Effect::Reads),
+    ("list_blocks", "listBlocks", Effect::Reads),
+    ("create_block", "createBlock", Effect::Writes),
+    ("update_block", "updateBlock", Effect::Writes),
+    ("skip_block", "skipBlock", Effect::Writes),
+    ("delete_block", "deleteBlock", Effect::Deletes),
 ];
 
 const INSTRUCTIONS: &str = "Taskdeck holds one person's to-do list. Tasks live in lists and may \
@@ -65,7 +75,15 @@ const INSTRUCTIONS: &str = "Taskdeck holds one person's to-do list. Tasks live i
     list_categories to find them. list_tasks shows open tasks unless you ask for `done` or `all`. \
     Due dates are plain days (YYYY-MM-DD) with no time zone; reminders (`remind_at`) are RFC 3339 \
     instants, so convert the person's local time. Priority runs from 0 (none) to 3 (high). \
-    Ask before deleting a task.";
+    A task can repeat (`recurrence`, a phrase such as `every weekday`, `every 2 weeks on mon,fri`, \
+    `every month on last fri`, `every 3 days after done`, `… until YYYY-MM-DD`): completing it \
+    moves it to its next due date, and skip_task moves it on without counting it done; pass the \
+    task's current `due_date` as `occurrence`. The due date is when something must be done; a time \
+    block is when the person will work on it. Blocks are local wall-clock times (`date`, `start` \
+    HH:MM, `minutes`), may belong to a task or stand alone with a title such as \"Focus\", and may \
+    repeat (\"3 hours every weekday until it's done\" is one repeating block on the task). Blocks of \
+    high-priority tasks are protected time unless `protected` says otherwise. To plan a day, read \
+    get_agenda first, then place blocks around what's there. Ask before deleting a task or a block.";
 
 /// The MCP server: the tools, and the database they act on.
 #[derive(Clone)]
@@ -127,12 +145,18 @@ impl TaskdeckMcp {
             }
             "complete_task" | "reopen_task" => {
                 let id = take_id(&mut args)?;
+                let at = parse::<Occurrence>(args)?.occurrence;
                 let status = if name == "complete_task" {
                     TaskStatus::Done
                 } else {
                     TaskStatus::Open
                 };
-                json(db.write(|w| tasks::set_status(w, name_, &id, status)))
+                json(db.write(|w| tasks::set_status(w, name_, &id, status, at.as_ref())))
+            }
+            "skip_task" => {
+                let id = take_id(&mut args)?;
+                let at = parse::<Occurrence>(args)?.occurrence;
+                json(db.write(|w| tasks::skip(w, name_, &id, at.as_ref())))
             }
             "move_task" => {
                 let id = take_id(&mut args)?;
@@ -147,6 +171,31 @@ impl TaskdeckMcp {
             "list_lists" => json(db.read(lists::all)),
             "list_projects" => json(db.read(projects::all)),
             "list_categories" => json(db.read(categories::all)),
+            "get_agenda" => {
+                let query = parse::<AgendaQuery>(args)?;
+                let today = db.today();
+                json(db.read(|c| blocks::agenda(c, &query, today)))
+            }
+            "list_blocks" => json(db.read(|c| blocks::list(c, &parse::<BlockQuery>(args)?))),
+            "create_block" => {
+                let input = parse::<NewBlock>(args)?;
+                json(db.write(|w| blocks::create(w, name_, input)))
+            }
+            "update_block" => {
+                let id = take_id(&mut args)?;
+                let patch = parse::<BlockPatch>(args)?;
+                json(db.write(|w| blocks::update(w, &id, patch)))
+            }
+            "skip_block" => {
+                let id = take_id(&mut args)?;
+                let input = parse::<SkipBlock>(args)?;
+                json(db.write(|w| blocks::skip(w, &id, &input.date)))
+            }
+            "delete_block" => {
+                let id = take_id(&mut args)?;
+                db.write(|w| blocks::delete(w, &id))?;
+                Ok(serde_json::json!({ "deleted": id }))
+            }
             other => Err(AppError::BadRequest(format!("there is no tool called `{other}`"))),
         }
     }

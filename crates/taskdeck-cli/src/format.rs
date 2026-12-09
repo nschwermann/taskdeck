@@ -5,8 +5,8 @@
 
 use std::fmt::Write as _;
 
-use taskdeck_core::Slug;
-use taskdeck_core::api::{Category, List, Project, Task, TaskStatus};
+use taskdeck_core::api::{Agenda, Block, Category, List, Project, Task, TaskStatus};
+use taskdeck_core::{DueDate, Slug};
 
 use crate::clock::Clock;
 use crate::resolve::short_id;
@@ -119,6 +119,166 @@ pub fn confirmation(verb: &str, task: &Task) -> String {
     format!("{verb} {}  {}\n", short_id(&task.id), task.title)
 }
 
+/// Confirms that a repeating task moved on: `Done 0000a1b2  Water plants (next due 2026-12-20)`.
+pub fn moved(verb: &str, task: &Task, next: &DueDate) -> String {
+    format!(
+        "{verb} {}  {} (next due {next})\n",
+        short_id(&task.id),
+        task.title
+    )
+}
+
+/// `09:00-12:00`, or `-24:00` for a block that runs to midnight.
+fn span(start: &taskdeck_core::DueTime, minutes: u16) -> String {
+    let time = start.time();
+    let end =
+        u16::try_from(time.hour()).unwrap_or(0) * 60 + u16::try_from(time.minute()).unwrap_or(0) + minutes;
+    format!("{start}-{:02}:{:02}", end / 60, end % 60)
+}
+
+/// One line confirming what a block command did.
+pub fn block_confirmation(verb: &str, block: &Block) -> String {
+    let title = if block.title.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", block.title)
+    };
+    format!(
+        "{verb} {}  {} {}{title}\n",
+        short_id(&block.id),
+        block.date,
+        span(&block.start, block.minutes)
+    )
+}
+
+/// Blocks: short id, first day, time, what for, and how they repeat.
+/// `titles` maps task ids to titles.
+pub fn block_table(blocks: &[Block], titles: &[(String, String)]) -> String {
+    if blocks.is_empty() {
+        return "No blocks.\n".to_owned();
+    }
+    let mut out = String::new();
+    for block in blocks {
+        let task_title = block
+            .task_id
+            .as_ref()
+            .and_then(|id| titles.iter().find(|(t, _)| t == id))
+            .map(|(_, title)| title.as_str());
+        let title = match (block.title.as_str(), task_title) {
+            ("", Some(task)) => task.to_owned(),
+            (own, _) => own.to_owned(),
+        };
+        let mut line = format!(
+            "  {:<8}  {}  {:<11}  {title}",
+            short_id(&block.id),
+            block.date,
+            span(&block.start, block.minutes)
+        );
+        let mut notes = Vec::new();
+        if block.is_protected {
+            notes.push("protected".to_owned());
+        }
+        if let Some(rule) = &block.recurrence {
+            notes.push(rule.to_string());
+        }
+        if let Some(id) = &block.task_id {
+            notes.push(format!("task {}", short_id(id)));
+        }
+        if !notes.is_empty() {
+            let _ = write!(line, "  ({})", notes.join(", "));
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// The agenda: overdue tasks, then each day's blocks by time and the tasks
+/// due that day.
+pub fn agenda(agenda: &Agenda) -> String {
+    let mut out = String::new();
+    let task_line = |out: &mut String, task: &Task, show_date: bool| {
+        let when = match (show_date, &task.due_date, &task.due_time) {
+            (true, Some(date), _) => format!("{date}  "),
+            (false, _, Some(time)) => format!("{time}  "),
+            _ => String::new(),
+        };
+        let marker = priority_marker(task.priority);
+        let marker = if marker.is_empty() {
+            String::new()
+        } else {
+            format!("{marker} ")
+        };
+        let repeats = if task.recurrence.is_some() {
+            "  (repeats)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  {:<8}  {when}{marker}{}{repeats}",
+            short_id(&task.id),
+            task.title
+        );
+    };
+    if !agenda.overdue.is_empty() {
+        out.push_str("Overdue\n");
+        for task in &agenda.overdue {
+            task_line(&mut out, task, true);
+        }
+        out.push('\n');
+    }
+    let mut day = agenda.from.date();
+    let last = agenda.to.date();
+    loop {
+        let date = DueDate::from_date(day);
+        let today = if date == agenda.today { "  (today)" } else { "" };
+        let _ = writeln!(out, "{} {date}{today}", day.strftime("%a"));
+        let blocks: Vec<_> = agenda.blocks.iter().filter(|b| b.date == date).collect();
+        let due: Vec<_> = agenda
+            .due
+            .iter()
+            .filter(|t| t.due_date.as_ref() == Some(&date))
+            .collect();
+        if blocks.is_empty() && due.is_empty() {
+            out.push_str("  Nothing planned.\n");
+        }
+        for block in blocks {
+            let mut notes = Vec::new();
+            if block.is_protected {
+                notes.push("protected");
+            }
+            if block.repeats {
+                notes.push("repeats");
+            }
+            if block.done {
+                notes.push("done");
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", notes.join(", "))
+            };
+            let _ = writeln!(out, "  {}-{}  {}{notes}", block.start, block.end, block.title);
+        }
+        if !due.is_empty() {
+            out.push_str("  due\n");
+            for task in due {
+                out.push_str("  ");
+                task_line(&mut out, task, false);
+            }
+        }
+        match day.tomorrow() {
+            Ok(next) if next <= last => {
+                out.push('\n');
+                day = next;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
 /// Everything about one task, its subtasks and notes included.
 pub fn task_detail(task: &Task, subtasks: &[Task], names: &Names, clock: Clock) -> String {
     let mut out = format!("{}\n", task.title);
@@ -131,6 +291,13 @@ pub fn task_detail(task: &Task, subtasks: &[Task], names: &Names, clock: Clock) 
     field("status", task.status.as_str());
     field("list", names.list(&task.list_id));
     field("due", &due(task));
+    if let Some(rule) = &task.recurrence {
+        let next = task
+            .next_due_date
+            .as_ref()
+            .map_or(String::new(), |next| format!(" (next {next})"));
+        field("repeats", &format!("{rule}{next}"));
+    }
     if let Some(remind) = &task.remind_at {
         field("remind", &clock.local(remind));
     }

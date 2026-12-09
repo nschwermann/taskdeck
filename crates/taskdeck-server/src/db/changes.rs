@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use taskdeck_core::api::Changes;
 
-use super::{categories, lists, projects, tasks};
+use super::{blocks, categories, lists, projects, tasks};
 use crate::error::AppResult;
 
 /// Every row written after `since`, plus the cursor to ask from next time.
@@ -21,5 +21,6 @@ pub fn since(conn: &Connection, since: i64) -> AppResult<Changes> {
         tasks: tasks::changed_since(conn, since)?,
         projects: projects::changed_since(conn, since)?,
         categories: categories::changed_since(conn, since)?,
+        blocks: blocks::changed_since(conn, since)?,
     })
 }

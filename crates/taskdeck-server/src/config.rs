@@ -1,6 +1,9 @@
-//! Where to listen, resolved from the environment.
+//! Settings resolved from the environment: where to listen, and the
+//! person's time zone.
 
 use std::net::{Ipv6Addr, SocketAddr};
+
+use jiff::tz::TimeZone;
 
 /// The port used when neither `TASKDECK_ADDR` nor `PORT` is set.
 pub const DEFAULT_PORT: u16 = 8080;
@@ -24,9 +27,32 @@ pub fn listen_addr(addr: Option<SocketAddr>, port_var: Option<&str>) -> Result<S
     Ok(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))
 }
 
+/// The person's time zone, from `TASKDECK_TIME_ZONE` (an IANA name such as
+/// `America/Chicago`), or UTC when unset. It decides what "today" means for
+/// repeating tasks and the agenda, and keeps a moved reminder at its local
+/// clock time; the curator reads dates in it too.
+pub fn time_zone(value: Option<&str>) -> Result<TimeZone, String> {
+    let Some(name) = value else {
+        return Ok(TimeZone::UTC);
+    };
+    TimeZone::get(name).map_err(|_| {
+        format!("TASKDECK_TIME_ZONE must be an IANA time zone such as America/Chicago, got `{name}`")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_zones_are_iana_names_or_utc() {
+        assert_eq!(time_zone(None).unwrap(), TimeZone::UTC);
+        assert_eq!(
+            time_zone(Some("America/Chicago")).unwrap().iana_name(),
+            Some("America/Chicago")
+        );
+        assert!(time_zone(Some("Central")).is_err());
+    }
 
     #[test]
     fn explicit_addr_wins_then_port_then_default() {

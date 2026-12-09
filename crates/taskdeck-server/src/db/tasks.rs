@@ -5,7 +5,11 @@
 //! * A category or project must exist (and not be deleted) to be assigned.
 //! * Positions are assigned here, never by clients (see [`taskdeck_core::ordering`]).
 //! * Every change is recorded in the task's history with the acting token's name.
+//! * Only a top-level task with a due date repeats. Completing or skipping it
+//!   moves it to its next occurrence ([`advance`]) instead of closing it.
 
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, Row, params};
 use serde_json::json;
@@ -13,10 +17,12 @@ use taskdeck_core::api::{
     EventKind, MoveTask, NewTask, StatusFilter, Task, TaskPatch, TaskQuery, TaskStatus,
 };
 use taskdeck_core::dates::check_due;
-use taskdeck_core::{DueDate, DueTime, Slug, Timestamp, ValidationError, ordering, patch, slug, text};
+use taskdeck_core::{
+    DueDate, DueTime, Recurrence, Slug, Timestamp, ValidationError, ordering, patch, slug, text,
+};
 
 use super::rows::{self, col};
-use super::{Writer, categories, events, lists, new_id, projects};
+use super::{Writer, blocks, categories, events, lists, new_id, projects};
 use crate::error::{AppError, AppResult};
 
 /// The most free tags one task can carry.
@@ -25,10 +31,19 @@ pub const MAX_TAGS: usize = 20;
 /// Every column, qualified with the `t` alias every query here uses.
 const COLUMNS: &str = "t.id, t.list_id, t.parent_id, t.title, t.notes, t.status, t.due_date, \
     t.due_time, t.remind_at, t.priority, t.category_id, t.project_id, t.tags, t.position, \
-    t.completed_at, t.created_by, t.external_id, t.created_at, t.updated_at, t.deleted_at, t.rev";
+    t.completed_at, t.created_by, t.external_id, t.created_at, t.updated_at, t.deleted_at, t.rev, \
+    t.recurrence";
 
 fn from_row(row: &Row<'_>) -> AppResult<Task> {
     let status: String = col(row, "status")?;
+    let due_date = rows::opt_due_date(row, "due_date")?;
+    let recurrence = rows::opt_recurrence(row, "recurrence")?;
+    let next_due_date = match (&recurrence, &due_date) {
+        (Some(rule), Some(due)) if status == "open" => {
+            rule.next_after(due.date(), due.date()).map(DueDate::from_date)
+        }
+        _ => None,
+    };
     Ok(Task {
         id: col(row, "id")?,
         list_id: col(row, "list_id")?,
@@ -40,9 +55,11 @@ fn from_row(row: &Row<'_>) -> AppResult<Task> {
             "done" => TaskStatus::Done,
             other => return Err(AppError::Corrupt(format!("unknown task status `{other}`"))),
         },
-        due_date: rows::opt_due_date(row, "due_date")?,
+        due_date,
         due_time: rows::opt_due_time(row, "due_time")?,
         remind_at: rows::opt_timestamp(row, "remind_at")?,
+        recurrence,
+        next_due_date,
         priority: col(row, "priority")?,
         category_id: col(row, "category_id")?,
         project_id: col(row, "project_id")?,
@@ -132,6 +149,17 @@ pub fn list(conn: &Connection, query: &TaskQuery) -> AppResult<Vec<Task>> {
     );
     let mut stmt = conn.prepare(&sql)?;
     rows::collect(stmt.query(args.as_slice())?, from_row)
+}
+
+/// Open live tasks due on or before `due_by`, by due date, then time (a set
+/// time first), then priority.
+pub fn open_due_by(conn: &Connection, due_by: &DueDate) -> AppResult<Vec<Task>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM tasks t
+         WHERE t.deleted_at IS NULL AND t.status = 'open' AND t.due_date <= ?1
+         ORDER BY t.due_date, t.due_time IS NULL, t.due_time, t.priority DESC, t.position, t.id"
+    ))?;
+    rows::collect(stmt.query([due_by.as_str()])?, from_row)
 }
 
 /// Every task written after `rev`, deleted ones included.
@@ -282,7 +310,7 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
         "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, status = ?6,
              due_date = ?7, due_time = ?8, remind_at = ?9, priority = ?10, category_id = ?11,
              project_id = ?12, tags = ?13, position = ?14, completed_at = ?15,
-             updated_at = ?16, deleted_at = ?17, rev = ?18
+             updated_at = ?16, deleted_at = ?17, rev = ?18, recurrence = ?19
          WHERE id = ?1",
         params![
             task.id,
@@ -303,6 +331,7 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
             task.updated_at.as_str(),
             task.deleted_at.as_ref().map(Timestamp::as_str),
             task.rev,
+            task.recurrence.as_ref().map(ToString::to_string),
         ],
     )?;
     Ok(())
@@ -318,7 +347,17 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
         .map(text::notes)
         .transpose()?
         .unwrap_or_default();
-    check_due(input.due_date.as_ref(), input.due_time.as_ref())?;
+    let (due_date, recurrence) = match input.recurrence {
+        Some(rule) => {
+            if input.parent_id.is_some() {
+                return Err(ValidationError::new("recurrence", "a subtask can't repeat").into());
+            }
+            let (due, rule) = start_series(rule, input.due_date.as_ref(), w.today())?;
+            (Some(due), Some(rule))
+        }
+        None => (input.due_date, None),
+    };
+    check_due(due_date.as_ref(), input.due_time.as_ref())?;
     let priority = check_priority(input.priority.unwrap_or(0))?;
     let tags = check_tags(input.tags.unwrap_or_default())?;
     check_labels(
@@ -357,15 +396,15 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
         .execute(
             "INSERT INTO tasks (id, list_id, parent_id, title, notes, status, due_date, due_time,
                  remind_at, priority, category_id, project_id, tags, position, created_by,
-                 external_id, created_at, updated_at, rev)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
+                 external_id, created_at, updated_at, rev, recurrence)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18)",
             params![
                 id,
                 list_id,
                 parent_id,
                 title,
                 notes,
-                input.due_date.as_ref().map(DueDate::as_str),
+                due_date.as_ref().map(DueDate::as_str),
                 input.due_time.as_ref().map(DueTime::as_str),
                 input.remind_at.as_ref().map(Timestamp::as_str),
                 priority,
@@ -377,6 +416,7 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
                 external_id,
                 now,
                 rev,
+                recurrence.as_ref().map(ToString::to_string),
             ],
         )
         .map_err(|e| {
@@ -435,6 +475,36 @@ pub fn update_noting(
     if patch::apply(&mut task.due_time, due_time) {
         changed.push("due_time");
     }
+    // A new rule starts from the due date (or today) on a day it names;
+    // clearing the due date ends the series.
+    match input.recurrence {
+        Some(Some(rule)) => {
+            if task.parent_id.is_some() {
+                return Err(ValidationError::new("recurrence", "a subtask can't repeat").into());
+            }
+            let (due, rule) = start_series(rule, task.due_date.as_ref(), w.today())?;
+            if task.due_date.as_ref() != Some(&due) {
+                task.due_date = Some(due);
+                if !changed.contains(&"due_date") {
+                    changed.push("due_date");
+                }
+            }
+            if task.recurrence.as_ref() != Some(&rule) {
+                task.recurrence = Some(rule);
+                changed.push("recurrence");
+            }
+        }
+        Some(None) => {
+            if task.recurrence.take().is_some() {
+                changed.push("recurrence");
+            }
+        }
+        None => {
+            if clears_date && task.recurrence.take().is_some() {
+                changed.push("recurrence");
+            }
+        }
+    }
     check_due(task.due_date.as_ref(), task.due_time.as_ref())?;
     if patch::apply(&mut task.remind_at, input.remind_at) {
         changed.push("remind_at");
@@ -476,23 +546,232 @@ pub fn update_noting(
 }
 
 /// Marks a task done or open again. Setting the status it already has is a no-op.
-pub fn set_status(w: &mut Writer<'_>, actor: &str, id: &str, status: TaskStatus) -> AppResult<Task> {
-    let mut task = get(w.conn(), id)?;
+///
+/// A repeating task isn't closed: completing it moves it to its next
+/// occurrence (see [`advance`]). `occurrence`, if given, is the due date the
+/// client saw; when the task has already moved past it, nothing changes.
+/// Reopening a repeating task with an `occurrence` undoes the completion that
+/// moved it from that day, if it was the last thing to move it.
+pub fn set_status(
+    w: &mut Writer<'_>,
+    actor: &str,
+    id: &str,
+    status: TaskStatus,
+    occurrence: Option<&DueDate>,
+) -> AppResult<Task> {
+    let task = get(w.conn(), id)?;
+    if let Some(rule) = task.recurrence.clone()
+        && task.status == TaskStatus::Open
+    {
+        return match status {
+            TaskStatus::Done => advance(w, actor, task, &rule, Step::Complete, occurrence),
+            TaskStatus::Open => undo_advance(w, actor, task, occurrence),
+        };
+    }
     if task.status == status {
         return Ok(task);
     }
+    close_or_open(w, actor, task, status, EventKind::Completed, json!({}))
+}
+
+/// Skips the current occurrence of a repeating task, moving it to the next
+/// without counting it as done. `occurrence` works as in [`set_status`].
+pub fn skip(w: &mut Writer<'_>, actor: &str, id: &str, occurrence: Option<&DueDate>) -> AppResult<Task> {
+    let task = get(w.conn(), id)?;
+    let Some(rule) = task.recurrence.clone() else {
+        return Err(ValidationError::new("id", "only a repeating task can be skipped").into());
+    };
+    if task.status == TaskStatus::Done {
+        return Ok(task);
+    }
+    advance(w, actor, task, &rule, Step::Skip, occurrence)
+}
+
+/// Sets the status and records it. Closing a task ends its repeating blocks.
+fn close_or_open(
+    w: &mut Writer<'_>,
+    actor: &str,
+    mut task: Task,
+    status: TaskStatus,
+    done_kind: EventKind,
+    done_data: serde_json::Value,
+) -> AppResult<Task> {
     task.status = status;
     task.completed_at = match status {
         TaskStatus::Done => Some(w.now().clone()),
         TaskStatus::Open => None,
     };
+    task.next_due_date = None;
     save(w, &mut task)?;
-    let kind = match status {
-        TaskStatus::Done => EventKind::Completed,
-        TaskStatus::Open => EventKind::Reopened,
+    let (kind, data) = match status {
+        TaskStatus::Done => {
+            let today = w.today();
+            blocks::end_for_task(w, &task.id, today)?;
+            (done_kind, done_data)
+        }
+        TaskStatus::Open => (EventKind::Reopened, json!({})),
     };
-    events::record(w, id, kind, actor, json!({}))?;
+    events::record(w, &task.id, kind, actor, data)?;
     Ok(task)
+}
+
+/// Why a repeating task moves on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Complete,
+    Skip,
+}
+
+/// Moves a repeating task from its current occurrence to the next one.
+///
+/// On a fixed schedule the next occurrence is the first after both the
+/// current one and today, so finishing early waits for the next slot and
+/// finishing late doesn't land on a day already gone. An `after done` rule
+/// counts from today. The reminder moves by the same number of days, keeping
+/// its local clock time, and subtasks reopen and move with it. When the rule
+/// has no occurrence left (`until`), the task is closed instead.
+fn advance(
+    w: &mut Writer<'_>,
+    actor: &str,
+    mut task: Task,
+    rule: &Recurrence,
+    step: Step,
+    occurrence: Option<&DueDate>,
+) -> AppResult<Task> {
+    let Some(due) = task.due_date.clone() else {
+        return Err(AppError::Corrupt(format!(
+            "repeating task {} has no due date",
+            task.id
+        )));
+    };
+    if occurrence.is_some_and(|seen| *seen != due) {
+        // Another device (or a retry) already moved it on.
+        return Ok(task);
+    }
+    let kind = match step {
+        Step::Complete => EventKind::Completed,
+        Step::Skip => EventKind::Skipped,
+    };
+    let today = w.today();
+    let next = if rule.is_after_done() {
+        rule.next_after_done(today)
+    } else {
+        rule.next_after(due.date(), due.date().max(today))
+    };
+    let Some(next) = next else {
+        let data = json!({ "occurrence": due, "next": null });
+        return close_or_open(w, actor, task, TaskStatus::Done, kind, data);
+    };
+    let days = i64::from(next.since(due.date()).map_or(0, |span| span.get_days()));
+    let zone = w.zone().clone();
+    task.due_date = Some(DueDate::from_date(next));
+    task.remind_at = task.remind_at.take().map(|at| shift(&at, days, &zone));
+    save(w, &mut task)?;
+    task.next_due_date = rule.next_after(next, next).map(DueDate::from_date);
+    for mut sub in subtasks(w.conn(), &task.id)? {
+        sub.status = TaskStatus::Open;
+        sub.completed_at = None;
+        sub.due_date = sub.due_date.map(|d| shift_date(&d, days));
+        sub.remind_at = sub.remind_at.map(|at| shift(&at, days, &zone));
+        save(w, &mut sub)?;
+    }
+    let next = DueDate::from_date(next);
+    events::record(
+        w,
+        &task.id,
+        kind,
+        actor,
+        json!({ "occurrence": due, "next": next }),
+    )?;
+    Ok(task)
+}
+
+/// Undoes the last move of a repeating task, if it moved from `occurrence`
+/// to where it is now. Subtasks stay as they are.
+fn undo_advance(
+    w: &mut Writer<'_>,
+    actor: &str,
+    mut task: Task,
+    occurrence: Option<&DueDate>,
+) -> AppResult<Task> {
+    let (Some(occurrence), Some(due)) = (occurrence, task.due_date.clone()) else {
+        return Ok(task);
+    };
+    let last = events::for_task(w.conn(), &task.id)?.into_iter().rev().find(|e| {
+        matches!(
+            e.kind,
+            EventKind::Completed | EventKind::Skipped | EventKind::Reopened
+        )
+    });
+    let moved_here = last.is_some_and(|e| {
+        e.kind != EventKind::Reopened
+            && e.data["occurrence"] == occurrence.as_str()
+            && e.data["next"] == due.as_str()
+    });
+    if !moved_here {
+        return Ok(task);
+    }
+    let days = i64::from(
+        occurrence
+            .date()
+            .since(due.date())
+            .map_or(0, |span| span.get_days()),
+    );
+    let zone = w.zone().clone();
+    task.due_date = Some(occurrence.clone());
+    task.remind_at = task.remind_at.take().map(|at| shift(&at, days, &zone));
+    save(w, &mut task)?;
+    task.next_due_date = task
+        .recurrence
+        .as_ref()
+        .and_then(|rule| rule.next_after(occurrence.date(), occurrence.date()))
+        .map(DueDate::from_date);
+    events::record(
+        w,
+        &task.id,
+        EventKind::Reopened,
+        actor,
+        json!({ "occurrence": occurrence }),
+    )?;
+    Ok(task)
+}
+
+/// Where a new or changed rule starts: the due date, or today without one,
+/// moved forward to the first day the rule names. Returns that day and the
+/// rule anchored to it.
+fn start_series(rule: Recurrence, due: Option<&DueDate>, today: Date) -> AppResult<(DueDate, Recurrence)> {
+    let from = due.map_or(today, DueDate::date);
+    let start = rule
+        .first_on_or_after(from)
+        .ok_or_else(|| ValidationError::new("recurrence", "ends before its first occurrence"))?;
+    Ok((DueDate::from_date(start), rule.anchored(start)))
+}
+
+/// The live subtasks of `parent`.
+fn subtasks(conn: &Connection, parent: &str) -> AppResult<Vec<Task>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM tasks t WHERE t.parent_id = ?1 AND t.deleted_at IS NULL"
+    ))?;
+    rows::collect(stmt.query([parent])?, from_row)
+}
+
+/// `at` moved by `days` calendar days, keeping its local clock time in `zone`
+/// (so a 9:00 reminder stays at 9:00 across a daylight-saving change).
+fn shift(at: &Timestamp, days: i64, zone: &TimeZone) -> Timestamp {
+    let zoned = at.instant().to_zoned(zone.clone());
+    jiff::Span::new()
+        .try_days(days)
+        .ok()
+        .and_then(|span| zoned.checked_add(span).ok())
+        .map_or_else(|| at.clone(), |moved| Timestamp::from_instant(moved.timestamp()))
+}
+
+fn shift_date(date: &DueDate, days: i64) -> DueDate {
+    jiff::Span::new()
+        .try_days(days)
+        .ok()
+        .and_then(|span| date.date().checked_add(span).ok())
+        .map_or_else(|| date.clone(), DueDate::from_date)
 }
 
 /// Moves a task to another place: another list, under another parent, or
@@ -508,6 +787,11 @@ pub fn move_to(w: &mut Writer<'_>, actor: &str, id: &str, input: &MoveTask) -> A
             return Err(ValidationError::new("parent_id", "a task can't be its own parent").into());
         }
         Some(parent_id) => {
+            if task.recurrence.is_some() {
+                return Err(
+                    ValidationError::new("parent_id", "a repeating task can't become a subtask").into(),
+                );
+            }
             if has_subtasks(w.conn(), id)? {
                 return Err(
                     ValidationError::new("parent_id", "a task with subtasks can't become a subtask").into(),
@@ -547,11 +831,17 @@ pub fn move_to(w: &mut Writer<'_>, actor: &str, id: &str, input: &MoveTask) -> A
     Ok(task)
 }
 
-/// Deletes a task and its subtasks.
+/// Deletes a task and its subtasks, and their time blocks.
 pub fn delete(w: &mut Writer<'_>, actor: &str, id: &str) -> AppResult<()> {
     get(w.conn(), id)?;
     let rev = w.rev()?;
     let now = w.now().as_str().to_owned();
+    w.conn().execute(
+        "UPDATE blocks SET deleted_at = ?2, updated_at = ?2, rev = ?3
+         WHERE deleted_at IS NULL
+           AND task_id IN (SELECT id FROM tasks WHERE id = ?1 OR parent_id = ?1)",
+        params![id, now, rev],
+    )?;
     w.conn().execute(
         "UPDATE tasks SET deleted_at = ?2, updated_at = ?2, rev = ?3
          WHERE (id = ?1 OR parent_id = ?1) AND deleted_at IS NULL",

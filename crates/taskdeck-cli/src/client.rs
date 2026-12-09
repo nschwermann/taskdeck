@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use taskdeck_core::api::{Category, List, MoveTask, NewTask, Problem, Project, Task, TaskPatch, TaskQuery};
+use taskdeck_core::DueDate;
+use taskdeck_core::api::{
+    Agenda, Block, BlockPatch, BlockQuery, Category, List, MoveTask, NewBlock, NewTask, Occurrence, Problem,
+    Project, SkipBlock, Task, TaskPatch, TaskQuery,
+};
 use ureq::Agent;
 use ureq::http::Response;
 
@@ -99,9 +103,25 @@ impl Client {
         self.send("POST", &format!("/v1/tasks/{}/move", segment(id)), Some(to))
     }
 
-    /// `POST /v1/tasks/{id}/complete`
-    pub fn complete(&self, id: &str) -> Result<Task, CliError> {
-        self.send::<(), _>("POST", &format!("/v1/tasks/{}/complete", segment(id)), None)
+    /// `POST /v1/tasks/{id}/complete`. `occurrence` is the due date of a
+    /// repeating task, so a retry can't complete it twice.
+    pub fn complete(&self, id: &str, occurrence: Option<&DueDate>) -> Result<Task, CliError> {
+        let body = Occurrence {
+            occurrence: occurrence.cloned(),
+        };
+        self.send(
+            "POST",
+            &format!("/v1/tasks/{}/complete", segment(id)),
+            Some(&body),
+        )
+    }
+
+    /// `POST /v1/tasks/{id}/skip`
+    pub fn skip(&self, id: &str, occurrence: Option<&DueDate>) -> Result<Task, CliError> {
+        let body = Occurrence {
+            occurrence: occurrence.cloned(),
+        };
+        self.send("POST", &format!("/v1/tasks/{}/skip", segment(id)), Some(&body))
     }
 
     /// `POST /v1/tasks/{id}/reopen`
@@ -111,7 +131,63 @@ impl Client {
 
     /// `DELETE /v1/tasks/{id}`
     pub fn delete_task(&self, id: &str) -> Result<(), CliError> {
-        let url = format!("{}/v1/tasks/{}", self.url, segment(id));
+        self.delete(&format!("/v1/tasks/{}", segment(id)))
+    }
+
+    /// `GET /v1/blocks`
+    pub fn blocks(&self, query: &BlockQuery) -> Result<Vec<Block>, CliError> {
+        let mut params = Vec::new();
+        if let Some(from) = &query.from {
+            params.push(("from", from.to_string()));
+        }
+        if let Some(to) = &query.to {
+            params.push(("to", to.to_string()));
+        }
+        if let Some(task_id) = &query.task_id {
+            params.push(("task_id", task_id.clone()));
+        }
+        self.get("/v1/blocks", &params)
+    }
+
+    /// `GET /v1/blocks/{id}`
+    pub fn block(&self, id: &str) -> Result<Block, CliError> {
+        self.get(&format!("/v1/blocks/{}", segment(id)), &[])
+    }
+
+    /// `POST /v1/blocks`
+    pub fn create_block(&self, block: &NewBlock) -> Result<Block, CliError> {
+        self.send("POST", "/v1/blocks", Some(block))
+    }
+
+    /// `PATCH /v1/blocks/{id}`
+    pub fn update_block(&self, id: &str, patch: &BlockPatch) -> Result<Block, CliError> {
+        self.send("PATCH", &format!("/v1/blocks/{}", segment(id)), Some(patch))
+    }
+
+    /// `POST /v1/blocks/{id}/skip`
+    pub fn skip_block(&self, id: &str, date: DueDate) -> Result<Block, CliError> {
+        self.send(
+            "POST",
+            &format!("/v1/blocks/{}/skip", segment(id)),
+            Some(&SkipBlock { date }),
+        )
+    }
+
+    /// `DELETE /v1/blocks/{id}`
+    pub fn delete_block(&self, id: &str) -> Result<(), CliError> {
+        self.delete(&format!("/v1/blocks/{}", segment(id)))
+    }
+
+    /// `GET /v1/agenda`
+    pub fn agenda(&self, from: &DueDate, to: &DueDate) -> Result<Agenda, CliError> {
+        self.get(
+            "/v1/agenda",
+            &[("from", from.to_string()), ("to", to.to_string())],
+        )
+    }
+
+    fn delete(&self, path: &str) -> Result<(), CliError> {
+        let url = format!("{}{path}", self.url);
         let response = self
             .agent
             .delete(&url)

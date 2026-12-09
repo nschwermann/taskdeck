@@ -160,6 +160,14 @@
             "null"
           ]
         },
+        "recurrence": {
+          "description": "Makes the task repeat. A phrase such as `every day`, `every 3 days`,\n`every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`,\n`every month on last day`, `every month on 2nd tue`, `every year on dec\n24`; add `after done` to count from completion instead of a fixed\nschedule (`every 3 days after done`), and `until YYYY-MM-DD` to end it.\nThe server stores a canonical spelling. Only top-level tasks repeat.\nWithout a `due_date`, the task is due on the first matching day from\ntoday.",
+          "example": "every weekday",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "remind_at": {
           "description": "When to remind the person.",
           "format": "date-time",
@@ -253,6 +261,14 @@
             "null"
           ]
         },
+        "recurrence": {
+          "description": "A new repeat rule (see `NewTask`), or `null` to stop repeating.\nClearing the due date also stops it.",
+          "example": "every weekday",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "remind_at": {
           "description": "A new reminder, or `null` to clear it.",
           "format": "date-time",
@@ -295,12 +311,49 @@
   },
   {
     "name": "complete_task",
-    "description": "Marks a task done. Completing a done task changes nothing.",
+    "description": "Marks a task done. Completing a done task changes nothing.\n\nA repeating task stays open and moves to its next occurrence instead: the first after both its due date and today, or for an `after done` rule, that long after today. Its reminder and subtasks move with it, and its subtasks reopen. When the rule has no occurrence left, the task is closed. Send the `occurrence` you saw to make a retry (or a second device) harmless.",
     "inputSchema": {
       "properties": {
         "id": {
           "description": "The task's id",
           "type": "string"
+        },
+        "occurrence": {
+          "description": "The occurrence's date: the task's `due_date` when the client saw it.",
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "skip_task",
+    "description": "Skips the current occurrence of a repeating task: it moves to the next one as if completed, but the history records a skip. Send the `occurrence` you saw to make a retry harmless.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The task's id",
+          "type": "string"
+        },
+        "occurrence": {
+          "description": "The occurrence's date: the task's `due_date` when the client saw it.",
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -316,12 +369,20 @@
   },
   {
     "name": "reopen_task",
-    "description": "Marks a done task open again.",
+    "description": "Marks a done task open again.\n\nFor a repeating task that is still open, sending the `occurrence` it was completed (or skipped) from moves it back there, if that was the last thing to move it.",
     "inputSchema": {
       "properties": {
         "id": {
           "description": "The task's id",
           "type": "string"
+        },
+        "occurrence": {
+          "description": "The occurrence's date: the task's `due_date` when the client saw it.",
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -431,6 +492,240 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_agenda",
+    "description": "The plan for one or more days: every time block on them (repeating ones expanded), the open tasks due, and, when the days include today, the open tasks overdue from before them. Defaults to today in the server's time zone.",
+    "inputSchema": {
+      "properties": {
+        "from": {
+          "description": "The first day. Defaults to today in the server's time zone.",
+          "example": "2026-12-24",
+          "format": "date",
+          "type": "string"
+        },
+        "to": {
+          "description": "The last day, at most 62 days after `from`. Defaults to `from`.",
+          "example": "2026-12-24",
+          "format": "date",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_blocks",
+    "description": "Time blocks, by first day and start time. A repeating block appears once; `GET /v1/agenda` lists each day it happens on.",
+    "inputSchema": {
+      "properties": {
+        "from": {
+          "description": "Only blocks with an occurrence on or after this day.",
+          "example": "2026-12-24",
+          "format": "date",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Only this task's blocks.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Only blocks with an occurrence on or before this day.",
+          "example": "2026-12-24",
+          "format": "date",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_block",
+    "description": "Sets time aside: for a task, or free-standing with a title such as \"Focus\". Times are local wall-clock, like a due time, and a block ends by midnight. A repeating block of a task ends when the task is done.",
+    "inputSchema": {
+      "properties": {
+        "date": {
+          "description": "The day, or the first day of a repeating block.",
+          "format": "date",
+          "type": "string"
+        },
+        "minutes": {
+          "description": "How long, 5 to 1440 minutes, ending by midnight.",
+          "format": "int32",
+          "maximum": 1440,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "protected": {
+          "description": "Protect the time (`true`), leave it open (`false`), or leave out to\nfollow the task's priority.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "recurrence": {
+          "description": "Makes the block repeat, such as `every weekday` or `every week on\nmon,wed until 2027-01-31`. A block on a day the rule doesn't name moves\nto the first day it does.",
+          "example": "every weekday",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "The local start time, 24-hour `HH:MM`.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task to work on. Leave out for a free-standing block, which needs\na `title`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "A title, such as \"Focus\". Optional for a task's block.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "start",
+        "minutes"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "update_block",
+    "description": "Changes some of a block's fields. A repeating block's `date` is its first day, and moves to the first day its rule names: send `recurrence` too to change which days it repeats on.",
+    "inputSchema": {
+      "properties": {
+        "date": {
+          "description": "A new day (for a repeating block, a new first day).",
+          "format": "date",
+          "type": "string"
+        },
+        "id": {
+          "description": "The block's id",
+          "type": "string"
+        },
+        "minutes": {
+          "description": "A new length in minutes.",
+          "format": "int32",
+          "maximum": 1440,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "protected": {
+          "description": "Protect or open the time, or `null` to follow the task.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "recurrence": {
+          "description": "A new repeat rule, or `null` to stop repeating (the block keeps its\nfirst day).",
+          "example": "every weekday",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "A new start time.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "A new task, or `null` to make the block free-standing (it then needs a\ntitle).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "A new title; empty clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "skip_block",
+    "description": "Skips one day of a repeating block, keeping the rest.",
+    "inputSchema": {
+      "properties": {
+        "date": {
+          "description": "The day to skip.",
+          "format": "date",
+          "type": "string"
+        },
+        "id": {
+          "description": "The block's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "date"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_block",
+    "description": "Deletes a block, every day of it if it repeats. To drop one day of a repeating block, skip it instead.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "The block's id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
       "openWorldHint": false
     }
   }

@@ -5,8 +5,8 @@
 //! and so on — are unit-tested without a server.
 
 use clap::{Args, Parser, Subcommand};
-use taskdeck_core::api::{NewTask, Task, TaskPatch};
-use taskdeck_core::{DueTime, Slug};
+use taskdeck_core::api::{BlockPatch, NewBlock, NewTask, Task, TaskPatch};
+use taskdeck_core::{DueTime, Recurrence, Slug};
 
 use crate::clock::Clock;
 use crate::error::CliError;
@@ -51,8 +51,13 @@ pub enum Command {
     },
     /// Change a task's fields.
     Edit(EditArgs),
-    /// Mark a task done.
+    /// Mark a task done. A repeating task moves to its next due date instead.
     Done {
+        /// The task's id (or short id).
+        id: String,
+    },
+    /// Skip a repeating task's current occurrence, moving it to the next.
+    Skip {
         /// The task's id (or short id).
         id: String,
     },
@@ -72,6 +77,128 @@ pub enum Command {
     Projects,
     /// Show the categories.
     Categories,
+    /// Time blocks: time set aside to work on a task, or free-standing.
+    #[command(subcommand)]
+    Block(BlockCommand),
+    /// Show the plan for a day: time blocks by time, then what's due.
+    Agenda(AgendaArgs),
+}
+
+/// `block` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum BlockCommand {
+    /// Set time aside: `block add <task> --on today --start 09:00 --length 3h`.
+    Add(BlockAddArgs),
+    /// List blocks (a repeating block once; see `agenda` for each day).
+    Ls(BlockLsArgs),
+    /// Change a block.
+    Edit(BlockEditArgs),
+    /// Delete a block (every day of it, if it repeats).
+    Rm {
+        /// The block's id (or short id).
+        id: String,
+    },
+    /// Skip one day of a repeating block.
+    Skip {
+        /// The block's id (or short id).
+        id: String,
+        /// The day to skip: YYYY-MM-DD, today or tomorrow.
+        date: String,
+    },
+}
+
+/// `block add`
+#[derive(Debug, Args)]
+pub struct BlockAddArgs {
+    /// The task to work on (id or short id). Leave out for a free-standing block.
+    #[arg(required_unless_present = "title")]
+    pub task: Option<String>,
+    /// A title, such as "Focus". Needed without a task.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// The day: YYYY-MM-DD, today or tomorrow. Defaults to today.
+    #[arg(long, value_name = "DATE")]
+    pub on: Option<String>,
+    /// Local start time, 24-hour HH:MM.
+    #[arg(long, value_name = "HH:MM")]
+    pub start: String,
+    /// How long: 90m, 1h30m, 3h.
+    #[arg(long, value_name = "LENGTH")]
+    pub length: String,
+    /// Repeat it: "every weekday", "every week on mon,wed until 2027-01-31".
+    #[arg(long, value_name = "RULE")]
+    pub repeat: Option<String>,
+    /// Protect the time (the default for high-priority tasks).
+    #[arg(long, conflicts_with = "no_protect")]
+    pub protect: bool,
+    /// Leave the time open, even for a high-priority task.
+    #[arg(long)]
+    pub no_protect: bool,
+}
+
+/// `block ls`
+#[derive(Debug, Args)]
+pub struct BlockLsArgs {
+    /// Only blocks on or after this day.
+    #[arg(long, value_name = "DATE")]
+    pub from: Option<String>,
+    /// Only blocks on or before this day.
+    #[arg(long, value_name = "DATE")]
+    pub to: Option<String>,
+    /// Only this task's blocks (id or short id).
+    #[arg(long)]
+    pub task: Option<String>,
+}
+
+/// `block edit`
+#[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is a flag")]
+pub struct BlockEditArgs {
+    /// The block's id (or short id).
+    pub id: String,
+    /// Attach it to this task (id or short id).
+    #[arg(long, conflicts_with = "no_task")]
+    pub task: Option<String>,
+    /// Make it free-standing (it then needs a title).
+    #[arg(long)]
+    pub no_task: bool,
+    /// A new title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// A new day (for a repeating block, its first day).
+    #[arg(long, value_name = "DATE")]
+    pub on: Option<String>,
+    /// A new start time, HH:MM.
+    #[arg(long, value_name = "HH:MM")]
+    pub start: Option<String>,
+    /// A new length: 90m, 1h30m, 3h.
+    #[arg(long, value_name = "LENGTH")]
+    pub length: Option<String>,
+    /// A new repeat rule.
+    #[arg(long, value_name = "RULE", conflicts_with = "no_repeat")]
+    pub repeat: Option<String>,
+    /// Stop repeating (the block keeps its first day).
+    #[arg(long)]
+    pub no_repeat: bool,
+    /// Protect the time.
+    #[arg(long, conflicts_with_all = ["no_protect", "auto_protect"])]
+    pub protect: bool,
+    /// Leave the time open.
+    #[arg(long, conflicts_with = "auto_protect")]
+    pub no_protect: bool,
+    /// Follow the task's priority again.
+    #[arg(long)]
+    pub auto_protect: bool,
+}
+
+/// `agenda`
+#[derive(Debug, Args)]
+pub struct AgendaArgs {
+    /// The first day: YYYY-MM-DD, today or tomorrow. Defaults to today.
+    pub date: Option<String>,
+    /// How many days to show, 1 to 63.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=63))]
+    pub days: u8,
 }
 
 /// Filters for `ls`.
@@ -127,6 +254,11 @@ pub struct TaskFields {
     /// A tag (repeatable). On `edit`, replaces the task's tags.
     #[arg(long = "tag", short = 't', value_name = "TAG")]
     pub tags: Vec<String>,
+    /// Repeat it: "every weekday", "every 2 weeks on mon", "on last fri",
+    /// "every 3 days after done", "… until 2027-06-01". Needs a due date
+    /// (or starts from today).
+    #[arg(long, value_name = "RULE")]
+    pub repeat: Option<String>,
 }
 
 /// `add`
@@ -167,9 +299,12 @@ pub struct EditArgs {
     /// Remove a tag (repeatable).
     #[arg(long, value_name = "TAG", conflicts_with = "tags")]
     pub remove_tag: Vec<String>,
-    /// Clear the due date (and time).
+    /// Clear the due date (and time, and any repeat).
     #[arg(long, conflicts_with_all = ["due", "time"])]
     pub no_due: bool,
+    /// Stop repeating, keeping the current due date.
+    #[arg(long, conflicts_with = "repeat")]
+    pub no_repeat: bool,
     /// Clear the due time, keeping the date.
     #[arg(long, conflicts_with = "time")]
     pub no_time: bool,
@@ -229,6 +364,7 @@ pub fn new_task(args: &AddArgs, names: &Names, clock: Clock) -> Result<NewTask, 
         } else {
             Some(slugs(&f.tags)?)
         },
+        recurrence: f.repeat.as_deref().map(parse_rule).transpose()?,
         ..NewTask::default()
     })
 }
@@ -282,6 +418,11 @@ pub fn task_patch(
     } else if let Some(category) = &f.category {
         patch.category_id = Some(Some(resolve::category(&names.categories, category)?.id.clone()));
     }
+    if args.no_repeat {
+        patch.recurrence = Some(None);
+    } else if let Some(rule) = &f.repeat {
+        patch.recurrence = Some(Some(parse_rule(rule)?));
+    }
     if args.no_tags {
         patch.tags = Some(Vec::new());
     } else if !f.tags.is_empty() {
@@ -309,8 +450,68 @@ pub fn is_empty(patch: &TaskPatch) -> bool {
     serde_json::to_string(patch).is_ok_and(|json| json == "{}")
 }
 
+/// Builds the body of `POST /v1/blocks`. `task_id` is filled in by the
+/// caller, which has to look it up.
+pub fn new_block(args: &BlockAddArgs, clock: Clock) -> Result<NewBlock, CliError> {
+    Ok(NewBlock {
+        task_id: None,
+        title: args.title.clone(),
+        date: clock.due_date(args.on.as_deref().unwrap_or("today"))?,
+        start: parse_flag_time("--start", &args.start)?,
+        minutes: crate::clock::length(&args.length)?,
+        protected: protect_flag(args.protect, args.no_protect),
+        recurrence: args.repeat.as_deref().map(parse_rule).transpose()?,
+    })
+}
+
+/// Builds the body of `PATCH /v1/blocks/{id}`, except a new `task_id`, which
+/// the caller looks up.
+pub fn block_patch(args: &BlockEditArgs, clock: Clock) -> Result<BlockPatch, CliError> {
+    let mut patch = BlockPatch {
+        title: args.title.clone(),
+        date: args.on.as_deref().map(|d| clock.due_date(d)).transpose()?,
+        start: args
+            .start
+            .as_deref()
+            .map(|t| parse_flag_time("--start", t))
+            .transpose()?,
+        minutes: args.length.as_deref().map(crate::clock::length).transpose()?,
+        ..BlockPatch::default()
+    };
+    if args.no_task {
+        patch.task_id = Some(None);
+    }
+    if args.no_repeat {
+        patch.recurrence = Some(None);
+    } else if let Some(rule) = &args.repeat {
+        patch.recurrence = Some(Some(parse_rule(rule)?));
+    }
+    if args.auto_protect {
+        patch.protected = Some(None);
+    } else if let Some(protected) = protect_flag(args.protect, args.no_protect) {
+        patch.protected = Some(Some(protected));
+    }
+    Ok(patch)
+}
+
+fn protect_flag(protect: bool, no_protect: bool) -> Option<bool> {
+    match (protect, no_protect) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_rule(value: &str) -> Result<Recurrence, CliError> {
+    Recurrence::parse(value).map_err(|e| CliError::Usage(format!("--repeat: {}", e.message)))
+}
+
 fn parse_time(value: &str) -> Result<DueTime, CliError> {
-    DueTime::parse(value.trim()).map_err(|e| CliError::Usage(format!("--time: {}", e.message)))
+    parse_flag_time("--time", value)
+}
+
+fn parse_flag_time(flag: &str, value: &str) -> Result<DueTime, CliError> {
+    DueTime::parse(value.trim()).map_err(|e| CliError::Usage(format!("{flag}: {}", e.message)))
 }
 
 /// Tags as slugs. A leading `#` is dropped, so `#errand` works too.
@@ -455,6 +656,81 @@ mod tests {
         .unwrap();
         let tags: Vec<&str> = patch.tags.as_ref().unwrap().iter().map(Slug::as_str).collect();
         assert_eq!(tags, ["a", "c"]);
+    }
+
+    #[test]
+    fn repeat_rules_are_read_and_cleared() {
+        let task = add(&["Water", "plants", "--due", "today", "--repeat", "every Sunday"]).unwrap();
+        assert_eq!(task.recurrence.unwrap().to_string(), "every week on sun");
+        assert!(
+            add(&["x", "--repeat", "sometimes"])
+                .unwrap_err()
+                .to_string()
+                .contains("--repeat")
+        );
+        let current = task_with("019b0000-aaaa-7000-8000-00000000a1b2", "x");
+        assert_eq!(
+            serde_json::to_value(edit(&["--no-repeat"], &current).unwrap()).unwrap(),
+            serde_json::json!({"recurrence": null})
+        );
+        assert!(
+            Cli::try_parse_from(["taskdeck", "edit", "a1b2", "--repeat", "daily", "--no-repeat"]).is_err()
+        );
+    }
+
+    #[test]
+    fn block_flags_map_to_a_new_block() {
+        let Command::Block(BlockCommand::Add(args)) = parse(&[
+            "block",
+            "add",
+            "a1b2",
+            "--on",
+            "tomorrow",
+            "--start",
+            "09:00",
+            "--length",
+            "3h",
+            "--repeat",
+            "weekdays",
+            "--no-protect",
+        ]) else {
+            unreachable!()
+        };
+        let block = new_block(&args, clock()).unwrap();
+        assert_eq!(block.date.as_str(), "2026-12-09");
+        assert_eq!(block.start.as_str(), "09:00");
+        assert_eq!(block.minutes, 180);
+        assert_eq!(block.protected, Some(false));
+        assert_eq!(block.recurrence.unwrap().to_string(), "every weekday");
+        // A block needs a task or a title.
+        assert!(
+            Cli::try_parse_from(["taskdeck", "block", "add", "--start", "09:00", "--length", "1h"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "taskdeck", "block", "add", "--title", "Focus", "--start", "09:00", "--length", "1h"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn block_edit_sends_only_what_changed() {
+        let Command::Block(BlockCommand::Edit(args)) = parse(&[
+            "block",
+            "edit",
+            "b1",
+            "--length",
+            "45m",
+            "--auto-protect",
+            "--no-repeat",
+        ]) else {
+            unreachable!()
+        };
+        assert_eq!(
+            serde_json::to_value(block_patch(&args, clock()).unwrap()).unwrap(),
+            serde_json::json!({"minutes": 45, "protected": null, "recurrence": null})
+        );
     }
 
     #[test]

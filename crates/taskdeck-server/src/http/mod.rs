@@ -12,6 +12,7 @@
 //! blocking thread pool, which would cost memory for no gain.
 
 mod auth;
+pub mod blocks;
 pub mod categories;
 pub mod changes;
 pub mod lists;
@@ -28,6 +29,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 pub use self::auth::AuthedActor;
 use crate::curator::Curator;
@@ -110,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/tasks/{id}/complete", post(tasks::complete))
         .route("/tasks/{id}/reopen", post(tasks::reopen))
+        .route("/tasks/{id}/skip", post(tasks::skip))
         .route("/tasks/{id}/move", post(tasks::move_task))
         .route("/tasks/{id}/events", get(tasks::events).post(tasks::record_event))
         .route("/projects", get(projects::all).post(projects::create))
@@ -126,6 +129,13 @@ pub fn router(state: AppState) -> Router {
                 .patch(categories::update)
                 .delete(categories::delete),
         )
+        .route("/blocks", get(blocks::all).post(blocks::create))
+        .route(
+            "/blocks/{id}",
+            get(blocks::get).patch(blocks::update).delete(blocks::delete),
+        )
+        .route("/blocks/{id}/skip", post(blocks::skip))
+        .route("/agenda", get(blocks::agenda))
         .route("/changes", get(changes::since))
         // The largest valid body (a task with 20,000 characters of notes) is
         // well under this; axum's default would allow 2 MiB.
@@ -206,6 +216,28 @@ pub struct ApiJson<T>(pub T);
 impl<T: Serialize> IntoResponse for ApiJson<T> {
     fn into_response(self) -> Response {
         Json(self.0).into_response()
+    }
+}
+
+/// A JSON body that may be left out: an empty body (or `null`) reads as
+/// `T::default()`.
+/// Lets an endpoint gain optional fields without breaking clients that send
+/// no body at all.
+pub struct OptionalJson<T>(pub T);
+
+impl<S: Send + Sync, T: DeserializeOwned + Default> FromRequest<S> for OptionalJson<T> {
+    type Rejection = AppError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = axum::body::Bytes::from_request(request, state)
+            .await
+            .map_err(|rejection| AppError::BadRequest(rejection.body_text()))?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Self(T::default()));
+        }
+        serde_json::from_slice::<Option<T>>(&bytes)
+            .map(|body| Self(body.unwrap_or_default()))
+            .map_err(|e| AppError::BadRequest(format!("Failed to deserialize the JSON body: {e}")))
     }
 }
 

@@ -153,6 +153,38 @@ impl DueFilter {
     }
 }
 
+/// Parses a length such as `90m`, `1h30m`, `1h 30m`, `3h` or `45` (minutes).
+pub fn length(value: &str) -> Result<u16, CliError> {
+    let text: String = value.trim().to_ascii_lowercase().split_whitespace().collect();
+    let bad = || {
+        usage(format!(
+            "`{value}` is not a length: use minutes and hours such as 45m, 1h30m or 3h"
+        ))
+    };
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse().map_err(|_| bad());
+    }
+    let mut minutes: u32 = 0;
+    let mut number = String::new();
+    let mut seen = false;
+    for c in text.chars() {
+        match c {
+            '0'..='9' => number.push(c),
+            'h' | 'm' if !number.is_empty() => {
+                let n: u32 = number.parse().map_err(|_| bad())?;
+                minutes += if c == 'h' { n * 60 } else { n };
+                number.clear();
+                seen = true;
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if !seen || !number.is_empty() {
+        return Err(bad());
+    }
+    u16::try_from(minutes).map_err(|_| bad())
+}
+
 fn usage(message: String) -> CliError {
     CliError::Usage(message)
 }
@@ -165,6 +197,18 @@ mod tests {
 
     fn clock() -> Clock {
         Clock::fixed(date(2026, 12, 8), offset(-6))
+    }
+
+    #[test]
+    fn lengths_read_hours_and_minutes() {
+        assert_eq!(length("90m").unwrap(), 90);
+        assert_eq!(length("1h30m").unwrap(), 90);
+        assert_eq!(length("1h 30m").unwrap(), 90);
+        assert_eq!(length("3h").unwrap(), 180);
+        assert_eq!(length("45").unwrap(), 45);
+        for bad in ["", "h", "1.5h", "3 hours", "1h30"] {
+            assert!(length(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

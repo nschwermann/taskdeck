@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::patch::double_option;
-use crate::{Color, DueDate, DueTime, Slug, Timestamp};
+use crate::{Color, DueDate, DueTime, Recurrence, Slug, Timestamp};
 
 // ---------------------------------------------------------------------------
 // Lists
@@ -99,6 +99,16 @@ pub struct Task {
     /// When to remind the person, as an instant.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Timestamp>,
+    /// How the task repeats, such as `every weekday` (see `NewTask`). A
+    /// repeating task stays open: completing it moves `due_date` to the next
+    /// occurrence.
+    #[schema(value_type = Option<String>, example = "every week on mon,wed")]
+    pub recurrence: Option<Recurrence>,
+    /// For a repeating task on a fixed schedule, the occurrence after
+    /// `due_date`: where completing or skipping it will move it, unless that
+    /// day has already passed. Worked out by the server; read-only.
+    #[schema(value_type = Option<String>, format = Date)]
+    pub next_due_date: Option<DueDate>,
     /// 0 (none) to 3 (high).
     pub priority: u8,
     /// The task's category.
@@ -156,6 +166,17 @@ pub struct NewTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Timestamp>,
+    /// Makes the task repeat. A phrase such as `every day`, `every 3 days`,
+    /// `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`,
+    /// `every month on last day`, `every month on 2nd tue`, `every year on dec
+    /// 24`; add `after done` to count from completion instead of a fixed
+    /// schedule (`every 3 days after done`), and `until YYYY-MM-DD` to end it.
+    /// The server stores a canonical spelling. Only top-level tasks repeat.
+    /// Without a `due_date`, the task is due on the first matching day from
+    /// today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Recurrence>,
     /// 0 (none, the default) to 3 (high).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 0, maximum = 3)]
@@ -208,6 +229,15 @@ pub struct TaskPatch {
     )]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Option<Timestamp>>,
+    /// A new repeat rule (see `NewTask`), or `null` to stop repeating.
+    /// Clearing the due date also stops it.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Option<Recurrence>>,
     /// A new priority, 0 to 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 0, maximum = 3)]
@@ -231,6 +261,19 @@ pub struct TaskPatch {
     /// The complete new set of tags (replaces the old set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<Slug>>,
+}
+
+/// Which occurrence of a repeating task a request is about.
+///
+/// Sending the `due_date` the client saw makes completing or skipping safe to
+/// repeat: if the task has already moved past that day (another device got
+/// there first), the request changes nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct Occurrence {
+    /// The occurrence's date: the task's `due_date` when the client saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = Date)]
+    pub occurrence: Option<DueDate>,
 }
 
 /// Where to move a task.
@@ -395,6 +438,216 @@ pub struct CategoryPatch {
 }
 
 // ---------------------------------------------------------------------------
+// Time blocks
+
+/// A stretch of time set aside to work: "Mon 9:00–12:00 on the report", or a
+/// free-standing "Focus" block.
+///
+/// A block is wall-clock local time, like a due time: 09:00 means 9am
+/// wherever the person is. A due date says when a task must be done; a block
+/// says when the person will work on it. A task can have many blocks, and a
+/// block can repeat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Block {
+    /// The block's id (a UUIDv7).
+    pub id: String,
+    /// The task it is for, if any.
+    pub task_id: Option<String>,
+    /// The block's own title. Free-standing blocks always have one; a task's
+    /// block may leave it empty and show the task's title.
+    pub title: String,
+    /// The day of the block, or the first day of a repeating one.
+    #[schema(value_type = String, format = Date)]
+    pub date: DueDate,
+    /// The local time it starts, 24-hour `HH:MM`.
+    #[schema(value_type = String, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start: DueTime,
+    /// How long it lasts, 5 to 1440 minutes. A block ends by midnight.
+    pub minutes: u16,
+    /// Whether the time is protected: `true` or `false` as set, or `null` to
+    /// follow the task (blocks for high-priority tasks are protected).
+    pub protected: Option<bool>,
+    /// The answer `protected` gives right now. Worked out when read, so a
+    /// sync client should work it out itself from `protected` and the task.
+    pub is_protected: bool,
+    /// How the block repeats (the grammar is the same as a task's, without
+    /// `after done`). A task's repeating block ends when the task is done.
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Recurrence>,
+    /// Days a repeating block skips.
+    #[schema(value_type = Vec<String>)]
+    pub exceptions: Vec<DueDate>,
+    /// The name of the token that created the block.
+    pub created_by: String,
+    /// When the block was created.
+    pub created_at: Timestamp,
+    /// When the block last changed.
+    pub updated_at: Timestamp,
+    /// When the block was deleted. Only `GET /v1/changes` returns deleted rows.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub deleted_at: Option<Timestamp>,
+    /// The change counter value of the block's last write.
+    pub rev: i64,
+}
+
+/// The body that creates a time block.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NewBlock {
+    /// The task to work on. Leave out for a free-standing block, which needs
+    /// a `title`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// A title, such as "Focus". Optional for a task's block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The day, or the first day of a repeating block.
+    #[schema(value_type = String, format = Date)]
+    pub date: DueDate,
+    /// The local start time, 24-hour `HH:MM`.
+    #[schema(value_type = String, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start: DueTime,
+    /// How long, 5 to 1440 minutes, ending by midnight.
+    #[schema(minimum = 5, maximum = 1440)]
+    pub minutes: u16,
+    /// Protect the time (`true`), leave it open (`false`), or leave out to
+    /// follow the task's priority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected: Option<bool>,
+    /// Makes the block repeat, such as `every weekday` or `every week on
+    /// mon,wed until 2027-01-31`. A block on a day the rule doesn't name moves
+    /// to the first day it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Recurrence>,
+}
+
+/// A partial update to a time block. Absent fields are left alone, and
+/// `null` clears a nullable field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct BlockPatch {
+    /// A new task, or `null` to make the block free-standing (it then needs a
+    /// title).
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub task_id: Option<Option<String>>,
+    /// A new title; empty clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// A new day (for a repeating block, a new first day).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = Date, nullable = false)]
+    pub date: Option<DueDate>,
+    /// A new start time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$", nullable = false)]
+    pub start: Option<DueTime>,
+    /// A new length in minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 5, maximum = 1440, nullable = false)]
+    pub minutes: Option<u16>,
+    /// Protect or open the time, or `null` to follow the task.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub protected: Option<Option<bool>>,
+    /// A new repeat rule, or `null` to stop repeating (the block keeps its
+    /// first day).
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Option<Recurrence>>,
+}
+
+/// Filters for `GET /v1/blocks`. Returns blocks themselves, a repeating one
+/// once; `GET /v1/agenda` lists each occurrence.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct BlockQuery {
+    /// Only blocks with an occurrence on or after this day.
+    pub from: Option<DueDate>,
+    /// Only blocks with an occurrence on or before this day.
+    pub to: Option<DueDate>,
+    /// Only this task's blocks.
+    pub task_id: Option<String>,
+}
+
+/// The body that skips one day of a repeating block.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SkipBlock {
+    /// The day to skip.
+    #[schema(value_type = String, format = Date)]
+    pub date: DueDate,
+}
+
+/// Query for `GET /v1/agenda`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AgendaQuery {
+    /// The first day. Defaults to today in the server's time zone.
+    pub from: Option<DueDate>,
+    /// The last day, at most 62 days after `from`. Defaults to `from`.
+    pub to: Option<DueDate>,
+}
+
+/// The plan for some days: time blocks, and what's due.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Agenda {
+    /// The first day covered.
+    #[schema(value_type = String, format = Date)]
+    pub from: DueDate,
+    /// The last day covered.
+    #[schema(value_type = String, format = Date)]
+    pub to: DueDate,
+    /// Today in the server's time zone.
+    #[schema(value_type = String, format = Date)]
+    pub today: DueDate,
+    /// Every block occurrence in the range, by day and start time.
+    pub blocks: Vec<AgendaBlock>,
+    /// Open tasks due in the range, by due date and time.
+    pub due: Vec<Task>,
+    /// Open tasks due before today, when the range includes today.
+    pub overdue: Vec<Task>,
+}
+
+/// One occurrence of a time block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AgendaBlock {
+    /// The block this is an occurrence of.
+    pub block_id: String,
+    /// The day of this occurrence.
+    #[schema(value_type = String, format = Date)]
+    pub date: DueDate,
+    /// The local start time.
+    #[schema(value_type = String, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start: DueTime,
+    /// The local end time; `24:00` for a block that runs to midnight.
+    pub end: String,
+    /// How long, in minutes.
+    pub minutes: u16,
+    /// The block's title, or else its task's.
+    pub title: String,
+    /// The task, if any.
+    pub task_id: Option<String>,
+    /// The task's priority, 0 without a task.
+    pub priority: u8,
+    /// Whether the task is done.
+    pub done: bool,
+    /// Whether the time is protected.
+    pub is_protected: bool,
+    /// Whether the block repeats.
+    pub repeats: bool,
+}
+
+// ---------------------------------------------------------------------------
 // Task history
 
 /// What happened to a task.
@@ -407,8 +660,12 @@ pub enum EventKind {
     Updated,
     /// The task was moved; `data` holds the destination.
     Moved,
-    /// The task was completed.
+    /// The task was completed. For a repeating task, `data` holds the
+    /// `occurrence` done and the `next` due date (`null` when the series ended).
     Completed,
+    /// An occurrence of a repeating task was skipped; `data` holds the
+    /// `occurrence` and the `next` due date.
+    Skipped,
     /// The task was reopened.
     Reopened,
     /// The task was deleted.
@@ -425,6 +682,7 @@ impl EventKind {
             Self::Updated => "updated",
             Self::Moved => "moved",
             Self::Completed => "completed",
+            Self::Skipped => "skipped",
             Self::Reopened => "reopened",
             Self::Deleted => "deleted",
             Self::AgentLaunched => "agent_launched",
@@ -438,6 +696,7 @@ impl EventKind {
             Self::Updated,
             Self::Moved,
             Self::Completed,
+            Self::Skipped,
             Self::Reopened,
             Self::Deleted,
             Self::AgentLaunched,
@@ -519,6 +778,8 @@ pub struct Changes {
     pub projects: Vec<Project>,
     /// Categories written since the cursor.
     pub categories: Vec<Category>,
+    /// Time blocks written since the cursor.
+    pub blocks: Vec<Block>,
 }
 
 // ---------------------------------------------------------------------------

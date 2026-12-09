@@ -26,7 +26,17 @@ impl TestApp {
 
     /// Like [`TestApp::new`], letting `configure` change the state first.
     pub fn with(configure: impl FnOnce(AppState) -> AppState) -> Self {
-        let state = configure(AppState::new(Db::open_in_memory().unwrap()));
+        Self::with_db(Db::open_in_memory().unwrap(), configure)
+    }
+
+    /// Like [`TestApp::new`], in the IANA time zone `zone`.
+    pub fn in_zone(zone: &str) -> Self {
+        let zone = jiff::tz::TimeZone::get(zone).unwrap();
+        Self::with_db(Db::open_in_memory().unwrap().with_time_zone(zone), |state| state)
+    }
+
+    fn with_db(db: Db, configure: impl FnOnce(AppState) -> AppState) -> Self {
+        let state = configure(AppState::new(db));
         let (_, token) = state
             .db
             .write(|w| tokens::create(w, "test", TokenKind::Device))

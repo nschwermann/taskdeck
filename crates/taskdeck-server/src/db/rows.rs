@@ -6,7 +6,7 @@
 
 use rusqlite::Row;
 use rusqlite::types::FromSql;
-use taskdeck_core::{Color, DueDate, DueTime, Slug, Timestamp};
+use taskdeck_core::{Color, DueDate, DueTime, Recurrence, Slug, Timestamp};
 
 use crate::error::{AppError, AppResult};
 
@@ -38,6 +38,20 @@ pub fn opt_due_date(row: &Row<'_>, name: &str) -> AppResult<Option<DueDate>> {
 pub fn opt_due_time(row: &Row<'_>, name: &str) -> AppResult<Option<DueTime>> {
     col::<Option<String>>(row, name)?
         .map(|s| decode(name, DueTime::parse(&s)))
+        .transpose()
+}
+
+pub fn due_date(row: &Row<'_>, name: &str) -> AppResult<DueDate> {
+    decode(name, DueDate::parse(&col::<String>(row, name)?))
+}
+
+pub fn due_time(row: &Row<'_>, name: &str) -> AppResult<DueTime> {
+    decode(name, DueTime::parse(&col::<String>(row, name)?))
+}
+
+pub fn opt_recurrence(row: &Row<'_>, name: &str) -> AppResult<Option<Recurrence>> {
+    col::<Option<String>>(row, name)?
+        .map(|s| decode(name, Recurrence::parse(&s)))
         .transpose()
 }
 

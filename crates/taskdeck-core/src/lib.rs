@@ -14,10 +14,12 @@ pub mod error;
 pub mod https;
 pub mod ordering;
 pub mod patch;
+pub mod recurrence;
 pub mod slug;
 pub mod text;
 
 pub use color::Color;
 pub use dates::{DueDate, DueTime, Timestamp};
 pub use error::ValidationError;
+pub use recurrence::Recurrence;
 pub use slug::Slug;

@@ -4,10 +4,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde_json::Value;
 use taskdeck_core::api::{
-    MoveTask, NewTask, NewTaskEvent, Task, TaskEvent, TaskPatch, TaskQuery, TaskStatus,
+    MoveTask, NewTask, NewTaskEvent, Occurrence, Task, TaskEvent, TaskPatch, TaskQuery, TaskStatus,
 };
 
-use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created};
+use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created, OptionalJson};
 use crate::db::tokens::TokenKind;
 use crate::db::{events, tasks};
 use crate::error::{AppError, AppResult};
@@ -94,30 +94,67 @@ pub async fn delete(
 }
 
 /// Marks a task done. Completing a done task changes nothing.
+///
+/// A repeating task stays open and moves to its next occurrence instead: the
+/// first after both its due date and today, or for an `after done` rule, that
+/// long after today. Its reminder and subtasks move with it, and its subtasks
+/// reopen. When the rule has no occurrence left, the task is closed. Send the
+/// `occurrence` you saw to make a retry (or a second device) harmless.
 #[utoipa::path(post, operation_id = "completeTask", path = "/v1/tasks/{id}/complete", tag = "tasks",
+    request_body = Occurrence,
     params(("id" = String, Path, description = "The task's id")),
-    responses((status = 200, body = Task), (status = 404, response = NotFound)))]
+    responses((status = 200, body = Task), (status = 400, response = BadRequest), (status = 404, response = NotFound)))]
 pub async fn complete(
     State(app): State<AppState>,
     AuthedActor(actor): AuthedActor,
     ApiPath(id): ApiPath<String>,
+    OptionalJson(body): OptionalJson<Occurrence>,
 ) -> AppResult<ApiJson<Task>> {
     app.db
-        .write(|w| tasks::set_status(w, &actor.name, &id, TaskStatus::Done))
+        .write(|w| tasks::set_status(w, &actor.name, &id, TaskStatus::Done, body.occurrence.as_ref()))
         .map(ApiJson)
 }
 
 /// Marks a done task open again.
+///
+/// For a repeating task that is still open, sending the `occurrence` it was
+/// completed (or skipped) from moves it back there, if that was the last
+/// thing to move it.
 #[utoipa::path(post, operation_id = "reopenTask", path = "/v1/tasks/{id}/reopen", tag = "tasks",
+    request_body = Occurrence,
     params(("id" = String, Path, description = "The task's id")),
-    responses((status = 200, body = Task), (status = 404, response = NotFound)))]
+    responses((status = 200, body = Task), (status = 400, response = BadRequest), (status = 404, response = NotFound)))]
 pub async fn reopen(
     State(app): State<AppState>,
     AuthedActor(actor): AuthedActor,
     ApiPath(id): ApiPath<String>,
+    OptionalJson(body): OptionalJson<Occurrence>,
 ) -> AppResult<ApiJson<Task>> {
     app.db
-        .write(|w| tasks::set_status(w, &actor.name, &id, TaskStatus::Open))
+        .write(|w| tasks::set_status(w, &actor.name, &id, TaskStatus::Open, body.occurrence.as_ref()))
+        .map(ApiJson)
+}
+
+/// Skips the current occurrence of a repeating task: it moves to the next one
+/// as if completed, but the history records a skip. Send the `occurrence`
+/// you saw to make a retry harmless.
+#[utoipa::path(post, operation_id = "skipTask", path = "/v1/tasks/{id}/skip", tag = "tasks",
+    request_body = Occurrence,
+    params(("id" = String, Path, description = "The task's id")),
+    responses(
+        (status = 200, body = Task),
+        (status = 400, response = BadRequest),
+        (status = 404, response = NotFound),
+        (status = 422, response = Invalid),
+    ))]
+pub async fn skip(
+    State(app): State<AppState>,
+    AuthedActor(actor): AuthedActor,
+    ApiPath(id): ApiPath<String>,
+    OptionalJson(body): OptionalJson<Occurrence>,
+) -> AppResult<ApiJson<Task>> {
+    app.db
+        .write(|w| tasks::skip(w, &actor.name, &id, body.occurrence.as_ref()))
         .map(ApiJson)
 }
 

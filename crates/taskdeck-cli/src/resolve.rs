@@ -6,7 +6,7 @@
 //! random. The CLI therefore shows the **last 8 characters** as the short id,
 //! and accepts any unambiguous start *or* end of an id.
 
-use taskdeck_core::api::{Category, List, Project, Task};
+use taskdeck_core::api::{Block, Category, List, Project, Task};
 
 use crate::error::CliError;
 
@@ -31,8 +31,29 @@ pub fn is_full_id(input: &str) -> bool {
 
 /// Finds the one task whose id equals, starts with or ends with `input`.
 pub fn task<'a>(tasks: &'a [Task], input: &str) -> Result<&'a Task, CliError> {
+    by_id(tasks, input, "task", |t| &t.id, |t| t.title.clone())
+}
+
+/// Finds the one time block whose id equals, starts with or ends with `input`.
+pub fn block<'a>(blocks: &'a [Block], input: &str) -> Result<&'a Block, CliError> {
+    by_id(
+        blocks,
+        input,
+        "block",
+        |b| &b.id,
+        |b| format!("{} {}", b.date, b.start),
+    )
+}
+
+fn by_id<'a, T>(
+    items: &'a [T],
+    input: &str,
+    noun: &str,
+    id: impl Fn(&T) -> &str,
+    label: impl Fn(&T) -> String,
+) -> Result<&'a T, CliError> {
     let input = input.trim().to_ascii_lowercase();
-    if let Some(exact) = tasks.iter().find(|t| t.id == input) {
+    if let Some(exact) = items.iter().find(|t| id(t) == input) {
         return Ok(exact);
     }
     if input.len() < MIN_PARTIAL_LEN {
@@ -40,18 +61,18 @@ pub fn task<'a>(tasks: &'a [Task], input: &str) -> Result<&'a Task, CliError> {
             "`{input}` is too short to be an id: give at least {MIN_PARTIAL_LEN} characters"
         )));
     }
-    let matches: Vec<&Task> = tasks
+    let matches: Vec<&T> = items
         .iter()
-        .filter(|t| t.id.starts_with(&input) || t.id.ends_with(&input))
+        .filter(|t| id(t).starts_with(&input) || id(t).ends_with(&input))
         .collect();
     match matches.as_slice() {
         [one] => Ok(one),
-        [] => Err(CliError::Usage(format!("no task with id `{input}`"))),
+        [] => Err(CliError::Usage(format!("no {noun} with id `{input}`"))),
         many => Err(CliError::Usage(format!(
-            "`{input}` matches {} tasks ({}); give more of the id",
+            "`{input}` matches {} {noun}s ({}); give more of the id",
             many.len(),
             many.iter()
-                .map(|t| format!("{} {}", short_id(&t.id), t.title))
+                .map(|t| format!("{} {}", short_id(id(t)), label(t)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),
@@ -121,6 +142,8 @@ pub(crate) mod tests {
             due_date: None,
             due_time: None,
             remind_at: None,
+            recurrence: None,
+            next_due_date: None,
             priority: 0,
             category_id: None,
             project_id: None,

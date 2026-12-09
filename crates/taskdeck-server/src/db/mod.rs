@@ -13,6 +13,7 @@
 //! The per-resource modules (`lists`, `tasks`, …) are plain functions over a
 //! `&Connection` or a `&Writer`, so they compose inside one transaction.
 
+pub mod blocks;
 pub mod categories;
 pub mod changes;
 pub mod events;
@@ -26,6 +27,8 @@ pub mod tokens;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use taskdeck_core::Timestamp;
 
@@ -36,6 +39,7 @@ use crate::error::AppResult;
 const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_oauth.sql"),
+    include_str!("../../migrations/0003_recurrence_blocks.sql"),
 ];
 
 /// The schema version this build migrates databases to.
@@ -47,6 +51,9 @@ pub const DEFAULT_LIST_NAME: &str = "Inbox";
 /// The Taskdeck database.
 pub struct Db {
     conn: Mutex<Connection>,
+    /// The person's time zone: what "today" means for repeating tasks, and
+    /// the zone a moved reminder keeps its clock time in.
+    zone: TimeZone,
 }
 
 impl Db {
@@ -65,9 +72,26 @@ impl Db {
         Self::migrate(&mut conn)?;
         let db = Self {
             conn: Mutex::new(conn),
+            zone: TimeZone::UTC,
         };
         db.ensure_a_list()?;
         Ok(db)
+    }
+
+    /// Uses `zone` (rather than UTC) for "today" and for moving reminders.
+    #[must_use]
+    pub fn with_time_zone(self, zone: TimeZone) -> Self {
+        Self { zone, ..self }
+    }
+
+    /// The person's time zone.
+    pub fn time_zone(&self) -> &TimeZone {
+        &self.zone
+    }
+
+    /// Today's date in the person's time zone.
+    pub fn today(&self) -> Date {
+        jiff::Timestamp::now().to_zoned(self.zone.clone()).date()
     }
 
     /// Sets the connection up for a small, single-writer server.
@@ -129,6 +153,7 @@ impl Db {
             tx,
             rev: None,
             now: Timestamp::now(),
+            zone: &self.zone,
         };
         let value = f(&mut writer)?;
         writer.tx.commit()?;
@@ -162,6 +187,7 @@ pub struct Writer<'conn> {
     tx: Transaction<'conn>,
     rev: Option<i64>,
     now: Timestamp,
+    zone: &'conn TimeZone,
 }
 
 impl Writer<'_> {
@@ -189,6 +215,16 @@ impl Writer<'_> {
     /// The transaction's timestamp, used for `created_at`, `updated_at` and so on.
     pub fn now(&self) -> &Timestamp {
         &self.now
+    }
+
+    /// The person's time zone.
+    pub fn zone(&self) -> &TimeZone {
+        self.zone
+    }
+
+    /// The transaction's date in the person's time zone.
+    pub fn today(&self) -> Date {
+        self.now.instant().to_zoned(self.zone.clone()).date()
     }
 }
 

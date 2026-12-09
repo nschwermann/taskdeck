@@ -594,3 +594,53 @@ async fn cancelling_returns_access_denied_to_the_client() {
         Some("access_denied")
     );
 }
+
+#[tokio::test]
+async fn an_assistant_can_repeat_tasks_and_plan_a_day() {
+    let app = App::new();
+    let (_, token) = app
+        .state
+        .db
+        .write(|w| tokens::create(w, "assistant", TokenKind::Agent))
+        .unwrap();
+    let text = |result: &Value| -> Value {
+        assert_eq!(result["isError"], false, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    let task = text(
+        &app.call(
+            &token,
+            "create_task",
+            json!({ "title": "Write report", "due_date": "2030-01-07", "recurrence": "every weekday", "priority": 3 }),
+        )
+        .await,
+    );
+    assert_eq!(task["recurrence"], "every weekday");
+    let id = task["id"].as_str().unwrap();
+    let skipped = text(
+        &app.call(
+            &token,
+            "skip_task",
+            json!({ "id": id, "occurrence": "2030-01-07" }),
+        )
+        .await,
+    );
+    assert_eq!(skipped["due_date"], "2030-01-08");
+
+    let block = text(
+        &app.call(
+            &token,
+            "create_block",
+            json!({ "task_id": id, "date": "2030-01-08", "start": "09:00", "minutes": 120 }),
+        )
+        .await,
+    );
+    assert_eq!(block["is_protected"], true);
+    let agenda = text(
+        &app.call(&token, "get_agenda", json!({ "from": "2030-01-08" }))
+            .await,
+    );
+    assert_eq!(agenda["blocks"][0]["title"], "Write report");
+    assert_eq!(agenda["due"][0]["title"], "Write report");
+}

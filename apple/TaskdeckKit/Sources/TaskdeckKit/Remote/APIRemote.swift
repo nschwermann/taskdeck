@@ -90,6 +90,7 @@ public struct APIRemote: TaskdeckRemote {
         switch try await client.completeTask(path: .init(id: id)) {
         case .ok(let response): return try TaskItem(response.body.json)
         case .unauthorized: throw RemoteError.unauthorized
+        case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
         case .notFound(let r): throw try Self.problem(r.body.applicationProblemJson)
         case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
         }
@@ -99,6 +100,7 @@ public struct APIRemote: TaskdeckRemote {
         switch try await client.reopenTask(path: .init(id: id)) {
         case .ok(let response): return try TaskItem(response.body.json)
         case .unauthorized: throw RemoteError.unauthorized
+        case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
         case .notFound(let r): throw try Self.problem(r.body.applicationProblemJson)
         case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
         }

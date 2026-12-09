@@ -110,12 +110,8 @@ impl CuratorConfig {
             return Ok(None);
         };
         let model = var("TASKDECK_CURATOR_MODEL").unwrap_or_else(|| claude::DEFAULT_MODEL.to_owned());
-        let zone = var("TASKDECK_TIME_ZONE").unwrap_or_else(|| "UTC".to_owned());
-        let time_zone = TimeZone::get(&zone).map_err(|_| {
-            CuratorError::Config(format!(
-                "TASKDECK_TIME_ZONE must be an IANA time zone such as America/Chicago, got `{zone}`"
-            ))
-        })?;
+        let time_zone =
+            crate::config::time_zone(var("TASKDECK_TIME_ZONE").as_deref()).map_err(CuratorError::Config)?;
         let daily_limit = match var("TASKDECK_CURATOR_DAILY_LIMIT") {
             None => DEFAULT_DAILY_LIMIT,
             Some(text) => text.parse().map_err(|_| {

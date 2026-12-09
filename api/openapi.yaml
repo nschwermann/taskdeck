@@ -25,6 +25,223 @@ paths:
                 type: string
       security:
       - {}
+  /v1/agenda:
+    get:
+      tags:
+      - blocks
+      summary: |-
+        The plan for one or more days: every time block on them (repeating ones
+        expanded), the open tasks due, and, when the days include today, the open
+        tasks overdue from before them. Defaults to today in the server's time zone.
+      operationId: getAgenda
+      parameters:
+      - name: from
+        in: query
+        description: The first day. Defaults to today in the server's time zone.
+        required: false
+        schema:
+          $ref: '#/components/schemas/DueDate'
+      - name: to
+        in: query
+        description: The last day, at most 62 days after `from`. Defaults to `from`.
+        required: false
+        schema:
+          $ref: '#/components/schemas/DueDate'
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agenda'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Invalid'
+  /v1/blocks:
+    get:
+      tags:
+      - blocks
+      summary: |-
+        Time blocks, by first day and start time. A repeating block appears once;
+        `GET /v1/agenda` lists each day it happens on.
+      operationId: listBlocks
+      parameters:
+      - name: from
+        in: query
+        description: Only blocks with an occurrence on or after this day.
+        required: false
+        schema:
+          $ref: '#/components/schemas/DueDate'
+      - name: to
+        in: query
+        description: Only blocks with an occurrence on or before this day.
+        required: false
+        schema:
+          $ref: '#/components/schemas/DueDate'
+      - name: task_id
+        in: query
+        description: Only this task's blocks.
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Block'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - blocks
+      summary: |-
+        Sets time aside: for a task, or free-standing with a title such as
+        "Focus". Times are local wall-clock, like a due time, and a block ends by
+        midnight. A repeating block of a task ends when the task is done.
+      operationId: createBlock
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewBlock'
+        required: true
+      responses:
+        '201':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Block'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Invalid'
+  /v1/blocks/{id}:
+    get:
+      tags:
+      - blocks
+      summary: One time block.
+      operationId: getBlock
+      parameters:
+      - name: id
+        in: path
+        description: The block's id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Block'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - blocks
+      summary: |-
+        Deletes a block, every day of it if it repeats. To drop one day of a
+        repeating block, skip it instead.
+      operationId: deleteBlock
+      parameters:
+      - name: id
+        in: path
+        description: The block's id
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags:
+      - blocks
+      summary: |-
+        Changes some of a block's fields. A repeating block's `date` is its first
+        day, and moves to the first day its rule names: send `recurrence` too to
+        change which days it repeats on.
+      operationId: updateBlock
+      parameters:
+      - name: id
+        in: path
+        description: The block's id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockPatch'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Block'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Invalid'
+  /v1/blocks/{id}/skip:
+    post:
+      tags:
+      - blocks
+      summary: Skips one day of a repeating block, keeping the rest.
+      operationId: skipBlock
+      parameters:
+      - name: id
+        in: path
+        description: The block's id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkipBlock'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Block'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Invalid'
   /v1/categories:
     get:
       tags:
@@ -588,6 +805,12 @@ paths:
       tags:
       - tasks
       summary: Marks a task done. Completing a done task changes nothing.
+      description: |-
+        A repeating task stays open and moves to its next occurrence instead: the
+        first after both its due date and today, or for an `after done` rule, that
+        long after today. Its reminder and subtasks move with it, and its subtasks
+        reopen. When the rule has no occurrence left, the task is closed. Send the
+        `occurrence` you saw to make a retry (or a second device) harmless.
       operationId: completeTask
       parameters:
       - name: id
@@ -596,6 +819,12 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Occurrence'
+        required: false
       responses:
         '200':
           description: ''
@@ -603,6 +832,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -705,6 +936,10 @@ paths:
       tags:
       - tasks
       summary: Marks a done task open again.
+      description: |-
+        For a repeating task that is still open, sending the `occurrence` it was
+        completed (or skipped) from moves it back there, if that was the last
+        thing to move it.
       operationId: reopenTask
       parameters:
       - name: id
@@ -713,6 +948,12 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Occurrence'
+        required: false
       responses:
         '200':
           description: ''
@@ -720,12 +961,283 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/tasks/{id}/skip:
+    post:
+      tags:
+      - tasks
+      summary: |-
+        Skips the current occurrence of a repeating task: it moves to the next one
+        as if completed, but the history records a skip. Send the `occurrence`
+        you saw to make a retry harmless.
+      operationId: skipTask
+      parameters:
+      - name: id
+        in: path
+        description: The task's id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Occurrence'
+        required: false
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Invalid'
 components:
   schemas:
+    Agenda:
+      type: object
+      description: 'The plan for some days: time blocks, and what''s due.'
+      required:
+      - from
+      - to
+      - today
+      - blocks
+      - due
+      - overdue
+      properties:
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgendaBlock'
+          description: Every block occurrence in the range, by day and start time.
+        due:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+          description: Open tasks due in the range, by due date and time.
+        from:
+          type: string
+          format: date
+          description: The first day covered.
+        overdue:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+          description: Open tasks due before today, when the range includes today.
+        to:
+          type: string
+          format: date
+          description: The last day covered.
+        today:
+          type: string
+          format: date
+          description: Today in the server's time zone.
+    AgendaBlock:
+      type: object
+      description: One occurrence of a time block.
+      required:
+      - block_id
+      - date
+      - start
+      - end
+      - minutes
+      - title
+      - priority
+      - done
+      - is_protected
+      - repeats
+      properties:
+        block_id:
+          type: string
+          description: The block this is an occurrence of.
+        date:
+          type: string
+          format: date
+          description: The day of this occurrence.
+        done:
+          type: boolean
+          description: Whether the task is done.
+        end:
+          type: string
+          description: The local end time; `24:00` for a block that runs to midnight.
+        is_protected:
+          type: boolean
+          description: Whether the time is protected.
+        minutes:
+          type: integer
+          format: int32
+          description: How long, in minutes.
+          minimum: 0
+        priority:
+          type: integer
+          format: int32
+          description: The task's priority, 0 without a task.
+          minimum: 0
+        repeats:
+          type: boolean
+          description: Whether the block repeats.
+        start:
+          type: string
+          description: The local start time.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        task_id:
+          type:
+          - string
+          - 'null'
+          description: The task, if any.
+        title:
+          type: string
+          description: The block's title, or else its task's.
+    Block:
+      type: object
+      description: |-
+        A stretch of time set aside to work: "Mon 9:00–12:00 on the report", or a
+        free-standing "Focus" block.
+
+        A block is wall-clock local time, like a due time: 09:00 means 9am
+        wherever the person is. A due date says when a task must be done; a block
+        says when the person will work on it. A task can have many blocks, and a
+        block can repeat.
+      required:
+      - id
+      - title
+      - date
+      - start
+      - minutes
+      - is_protected
+      - exceptions
+      - created_by
+      - created_at
+      - updated_at
+      - rev
+      properties:
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+          description: When the block was created.
+        created_by:
+          type: string
+          description: The name of the token that created the block.
+        date:
+          type: string
+          format: date
+          description: The day of the block, or the first day of a repeating one.
+        deleted_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the block was deleted. Only `GET /v1/changes` returns deleted rows.
+        exceptions:
+          type: array
+          items:
+            type: string
+          description: Days a repeating block skips.
+        id:
+          type: string
+          description: The block's id (a UUIDv7).
+        is_protected:
+          type: boolean
+          description: |-
+            The answer `protected` gives right now. Worked out when read, so a
+            sync client should work it out itself from `protected` and the task.
+        minutes:
+          type: integer
+          format: int32
+          description: How long it lasts, 5 to 1440 minutes. A block ends by midnight.
+          minimum: 0
+        protected:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the time is protected: `true` or `false` as set, or `null` to
+            follow the task (blocks for high-priority tasks are protected).
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            How the block repeats (the grammar is the same as a task's, without
+            `after done`). A task's repeating block ends when the task is done.
+          example: every weekday
+        rev:
+          type: integer
+          format: int64
+          description: The change counter value of the block's last write.
+        start:
+          type: string
+          description: The local time it starts, 24-hour `HH:MM`.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        task_id:
+          type:
+          - string
+          - 'null'
+          description: The task it is for, if any.
+        title:
+          type: string
+          description: |-
+            The block's own title. Free-standing blocks always have one; a task's
+            block may leave it empty and show the task's title.
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+          description: When the block last changed.
+    BlockPatch:
+      type: object
+      description: |-
+        A partial update to a time block. Absent fields are left alone, and
+        `null` clears a nullable field.
+      properties:
+        date:
+          type: string
+          format: date
+          description: A new day (for a repeating block, a new first day).
+        minutes:
+          type: integer
+          format: int32
+          description: A new length in minutes.
+          maximum: 1440
+          minimum: 5
+        protected:
+          type:
+          - boolean
+          - 'null'
+          description: Protect or open the time, or `null` to follow the task.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            A new repeat rule, or `null` to stop repeating (the block keeps its
+            first day).
+          example: every weekday
+        start:
+          type: string
+          description: A new start time.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        task_id:
+          type:
+          - string
+          - 'null'
+          description: |-
+            A new task, or `null` to make the block free-standing (it then needs a
+            title).
+        title:
+          type:
+          - string
+          - 'null'
+          description: A new title; empty clears it.
     Category:
       type: object
       description: A category a task can belong to, such as `admin` or `health`.
@@ -794,7 +1306,13 @@ components:
       - tasks
       - projects
       - categories
+      - blocks
       properties:
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Block'
+          description: Time blocks written since the cursor.
         categories:
           type: array
           items:
@@ -863,6 +1381,7 @@ components:
       - updated
       - moved
       - completed
+      - skipped
       - reopened
       - deleted
       - agent_launched
@@ -935,6 +1454,56 @@ components:
           description: |-
             The destination parent, making the task a subtask. Absent or `null`
             makes it a top-level task.
+    NewBlock:
+      type: object
+      description: The body that creates a time block.
+      required:
+      - date
+      - start
+      - minutes
+      properties:
+        date:
+          type: string
+          format: date
+          description: The day, or the first day of a repeating block.
+        minutes:
+          type: integer
+          format: int32
+          description: How long, 5 to 1440 minutes, ending by midnight.
+          maximum: 1440
+          minimum: 5
+        protected:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Protect the time (`true`), leave it open (`false`), or leave out to
+            follow the task's priority.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Makes the block repeat, such as `every weekday` or `every week on
+            mon,wed until 2027-01-31`. A block on a day the rule doesn't name moves
+            to the first day it does.
+          example: every weekday
+        start:
+          type: string
+          description: The local start time, 24-hour `HH:MM`.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        task_id:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The task to work on. Leave out for a free-standing block, which needs
+            a `title`.
+        title:
+          type:
+          - string
+          - 'null'
+          description: A title, such as "Focus". Optional for a task's block.
     NewCategory:
       type: object
       description: The body that creates a category.
@@ -1038,6 +1607,20 @@ components:
           - string
           - 'null'
           description: The task's project.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Makes the task repeat. A phrase such as `every day`, `every 3 days`,
+            `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`,
+            `every month on last day`, `every month on 2nd tue`, `every year on dec
+            24`; add `after done` to count from completion instead of a fixed
+            schedule (`every 3 days after done`), and `until YYYY-MM-DD` to end it.
+            The server stores a canonical spelling. Only top-level tasks repeat.
+            Without a `due_date`, the task is due on the first matching day from
+            today.
+          example: every weekday
         remind_at:
           type:
           - string
@@ -1068,6 +1651,21 @@ components:
         kind:
           $ref: '#/components/schemas/ClientEventKind'
           description: What happened.
+    Occurrence:
+      type: object
+      description: |-
+        Which occurrence of a repeating task a request is about.
+
+        Sending the `due_date` the client saw makes completing or skipping safe to
+        repeat: if the task has already moved past that day (another device got
+        there first), the request changes nothing.
+      properties:
+        occurrence:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: 'The occurrence''s date: the task''s `due_date` when the client saw it.'
     Problem:
       type: object
       description: An error response, as RFC 9457 problem details (`application/problem+json`).
@@ -1161,6 +1759,16 @@ components:
         slug:
           $ref: '#/components/schemas/Slug'
           description: A new slug.
+    SkipBlock:
+      type: object
+      description: The body that skips one day of a repeating block.
+      required:
+      - date
+      properties:
+        date:
+          type: string
+          format: date
+          description: The day to skip.
     Slug:
       type: string
       description: |-
@@ -1241,6 +1849,15 @@ components:
         list_id:
           type: string
           description: The list the task belongs to.
+        next_due_date:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: |-
+            For a repeating task on a fixed schedule, the occurrence after
+            `due_date`: where completing or skipping it will move it, unless that
+            day has already passed. Worked out by the server; read-only.
         notes:
           type: string
           description: Free-form notes, possibly empty.
@@ -1263,6 +1880,15 @@ components:
           - string
           - 'null'
           description: The task's project.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            How the task repeats, such as `every weekday` (see `NewTask`). A
+            repeating task stays open: completing it moves `due_date` to the next
+            occurrence.
+          example: every week on mon,wed
         remind_at:
           type:
           - string
@@ -1357,6 +1983,14 @@ components:
           - string
           - 'null'
           description: A new project, or `null` to clear it.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            A new repeat rule (see `NewTask`), or `null` to stop repeating.
+            Clearing the due date also stops it.
+          example: every weekday
         remind_at:
           type:
           - string
@@ -1438,6 +2072,8 @@ tags:
   description: Projects a task can belong to
 - name: categories
   description: Categories a task can belong to
+- name: blocks
+  description: Time blocks, and the agenda of a day
 - name: sync
   description: Keeping a local copy up to date
 - name: meta

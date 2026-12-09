@@ -17,9 +17,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use serde::Serialize;
-use taskdeck_core::api::{MoveTask, StatusFilter, Task, TaskQuery};
+use taskdeck_core::DueDate;
+use taskdeck_core::api::{Block, BlockQuery, MoveTask, StatusFilter, Task, TaskQuery, TaskStatus};
 
-use crate::args::{AddArgs, Cli, Command, EditArgs, LsArgs};
+use crate::args::{AddArgs, AgendaArgs, BlockCommand, Cli, Command, EditArgs, LsArgs};
 use crate::client::Client;
 use crate::clock::{Clock, DueFilter};
 use crate::config::Config;
@@ -51,8 +52,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Command::Show { id } => app.show(&id),
         Command::Edit(args) => app.edit(&args),
         Command::Done { id } => {
-            let task = app.client.complete(&app.task(&id)?.id)?;
-            app.print_task("Done", &task)
+            let task = app.task(&id)?;
+            let occurrence = task.recurrence.as_ref().and(task.due_date.as_ref());
+            let after = app.client.complete(&task.id, occurrence)?;
+            app.print_moved("Done", &task, &after)
+        }
+        Command::Skip { id } => {
+            let task = app.task(&id)?;
+            let after = app.client.skip(&task.id, task.due_date.as_ref())?;
+            app.print_moved("Skipped", &task, &after)
         }
         Command::Reopen { id } => {
             let task = app.client.reopen(&app.task(&id)?.id)?;
@@ -79,6 +87,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let categories = app.client.categories()?;
             app.output(&categories, || format::category_table(&categories))
         }
+        Command::Block(command) => app.block(command),
+        Command::Agenda(args) => app.agenda(&args),
     }
 }
 
@@ -205,6 +215,97 @@ impl App {
         self.print_task("Updated", &task)
     }
 
+    fn block(&self, command: BlockCommand) -> Result<(), CliError> {
+        match command {
+            BlockCommand::Add(args) => {
+                let mut new = args::new_block(&args, self.clock)?;
+                if let Some(task) = &args.task {
+                    new.task_id = Some(self.task(task)?.id);
+                }
+                let block = self.client.create_block(&new)?;
+                self.output(&block, || format::block_confirmation("Blocked", &block))
+            }
+            BlockCommand::Ls(args) => {
+                let query = BlockQuery {
+                    from: args.from.as_deref().map(|d| self.clock.due_date(d)).transpose()?,
+                    to: args.to.as_deref().map(|d| self.clock.due_date(d)).transpose()?,
+                    task_id: args
+                        .task
+                        .as_deref()
+                        .map(|t| self.task(t).map(|t| t.id))
+                        .transpose()?,
+                };
+                let blocks = self.client.blocks(&query)?;
+                if self.json {
+                    return print_json(&blocks);
+                }
+                let titles = self.task_titles(&blocks)?;
+                print(&format::block_table(&blocks, &titles))
+            }
+            BlockCommand::Edit(args) => {
+                let block = self.find_block(&args.id)?;
+                let mut patch = args::block_patch(&args, self.clock)?;
+                if let Some(task) = &args.task {
+                    patch.task_id = Some(Some(self.task(task)?.id));
+                }
+                if serde_json::to_string(&patch).is_ok_and(|json| json == "{}") {
+                    return Err(CliError::Usage(
+                        "nothing to change: pass a field such as --start, --length or --on".into(),
+                    ));
+                }
+                let block = self.client.update_block(&block.id, &patch)?;
+                self.output(&block, || format::block_confirmation("Updated", &block))
+            }
+            BlockCommand::Rm { id } => {
+                let block = self.find_block(&id)?;
+                self.client.delete_block(&block.id)?;
+                if self.json {
+                    print_json(&serde_json::json!({ "deleted": block.id }))
+                } else {
+                    print(&format::block_confirmation("Deleted", &block))
+                }
+            }
+            BlockCommand::Skip { id, date } => {
+                let block = self.find_block(&id)?;
+                let block = self.client.skip_block(&block.id, self.clock.due_date(&date)?)?;
+                self.output(&block, || format::block_confirmation("Skipped a day of", &block))
+            }
+        }
+    }
+
+    fn agenda(&self, args: &AgendaArgs) -> Result<(), CliError> {
+        let from = self.clock.due_date(args.date.as_deref().unwrap_or("today"))?;
+        let to = jiff::Span::new()
+            .try_days(i64::from(args.days) - 1)
+            .ok()
+            .and_then(|span| from.date().checked_add(span).ok())
+            .map(DueDate::from_date)
+            .ok_or_else(|| CliError::Usage("--days goes past the last date there is".into()))?;
+        let agenda = self.client.agenda(&from, &to)?;
+        self.output(&agenda, || format::agenda(&agenda))
+    }
+
+    /// Finds a block from a full id, or from a short or partial one.
+    fn find_block(&self, input: &str) -> Result<Block, CliError> {
+        if resolve::is_full_id(input) {
+            return self.client.block(input);
+        }
+        let all = self.client.blocks(&BlockQuery::default())?;
+        resolve::block(&all, input).cloned()
+    }
+
+    /// The titles of the tasks `blocks` belong to, by task id.
+    fn task_titles(&self, blocks: &[Block]) -> Result<Vec<(String, String)>, CliError> {
+        if blocks.iter().all(|b| b.task_id.is_none()) {
+            return Ok(Vec::new());
+        }
+        let tasks = self.client.tasks(&TaskQuery {
+            status: Some(StatusFilter::All),
+            ..TaskQuery::default()
+        })?;
+        Ok(tasks.into_iter().map(|t| (t.id, t.title)).collect())
+    }
+
     /// Finds a task from a full id, or from a short or partial one.
     fn task(&self, input: &str) -> Result<Task, CliError> {
         if resolve::is_full_id(input) {
@@ -250,6 +351,17 @@ impl App {
 
     fn print_task(&self, verb: &str, task: &Task) -> Result<(), CliError> {
         self.output(task, || format::confirmation(verb, task))
+    }
+
+    /// Confirms a completion or skip, saying where a repeating task moved.
+    fn print_moved(&self, verb: &str, before: &Task, after: &Task) -> Result<(), CliError> {
+        self.output(after, || {
+            let moved = after.status == TaskStatus::Open && after.due_date != before.due_date;
+            match (&after.due_date, moved) {
+                (Some(next), true) => format::moved(verb, after, next),
+                _ => format::confirmation(verb, after),
+            }
+        })
     }
 
     fn output<T: Serialize>(&self, value: &T, text: impl FnOnce() -> String) -> Result<(), CliError> {
