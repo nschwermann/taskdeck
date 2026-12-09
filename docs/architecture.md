@@ -49,9 +49,28 @@ Siblings (tasks in a list, subtasks under a parent, lists themselves) sort by an
 Every request carries a bearer token, and every token has a name (`mac`, `claude`, …) and a kind (`device` or `agent`). The server records the name:
 
 - as `created_by` on new tasks;
-- as `actor` on every entry in `task_events`, which logs created, updated (with the changed fields), moved, completed, reopened, deleted, and client-reported events such as `agent_launched`.
+- as `actor` on every entry in `task_events`, which logs created, updated (with the changed fields), moved, completed, skipped, reopened, deleted, and client-reported events such as `agent_launched`. For a repeating task, `completed` and `skipped` carry the `occurrence` and the `next` due date.
 
 The curator's edits are recorded under the actor `curator`. When it rewrites a title, its `updated` event also keeps the old one as `title_was`. Changes made over MCP are recorded under the token's name, or, for an OAuth client, the name in its metadata document (`Claude`, say).
+
+## Scheduling
+
+Two features share one idea: dates are plain calendar days and times are local wall-clock times, so "09:00" means 9am wherever the person is and a daylight-saving change can't move anything by an hour. The server needs a time zone (`TASKDECK_TIME_ZONE`) only to know what "today" is and to move a reminder, which is an instant.
+
+**Repeating tasks** ([`recurrence.rs`](../crates/taskdeck-core/src/recurrence.rs), `advance` in [`db/tasks.rs`](../crates/taskdeck-server/src/db/tasks.rs)).
+
+- **One row per series.** Completing a repeating task keeps it open and moves its `due_date` to the next occurrence: the first after both the old due date and today, so finishing early waits for the next slot and finishing late doesn't land on a day already gone. An `after done` rule counts from today instead. The reminder moves by the same number of days at the same local clock time, and subtasks reopen and move along. The alternatives were rejected: pre-made instances need a horizon and rewrite future rows on every rule change, and occurrences computed on read need somewhere to store each one's done state, plus a copy of the rule logic in every offline client.
+- **Safe to repeat.** `complete` and `skip` take the `occurrence` the client saw. If the task has already moved past it (another device got there first, or a retry), nothing changes.
+- **The rule** is a phrase stored in one canonical spelling (`every 2 weeks on mon,fri until 2027-06-01`), parsed leniently on the way in. It's a string rather than a JSON object for the same reason as the other nullable fields: the Swift generator drops a nullable object. It's anchored when saved (`every month` started on the 31st becomes `every month on day 31`), so short months don't make it drift. It's worked out by hand on `jiff` calendar dates in about 300 lines; the `rrule` crate would bring in `chrono` and a second time zone database.
+- **Only the server works rules out.** It returns `next_due_date` with each task, so the apps can show "next Fri" without a copy of the logic. The shared cases in [`api/recurrence-vectors.json`](../api/recurrence-vectors.json) are what a client port would be tested against.
+- **Rules:** only a top-level task with a due date repeats; clearing the due date stops it; a rule that has run out (`until`) closes the task. Reopening with the `occurrence` undoes the last move, if nothing has moved it since.
+
+**Time blocks** ([`db/blocks.rs`](../crates/taskdeck-server/src/db/blocks.rs)) are when the person will work on something, as distinct from when it's due.
+
+- **Their own table, not fields on a task**, so a task can have many blocks ("3 hours every weekday until it's done") and a block can stand alone ("Focus"). They sync through `/v1/changes` like every other table.
+- **A block** is a day, a start time and a length, ending by midnight. It may repeat with the same rule grammar (minus `after done`), and skip single days (`exceptions`). Repeating blocks are stored once and expanded only when read, by `GET /v1/agenda`.
+- **When its task is done**, a repeating block ends that day (its rule gains `until`), so the days already worked stay on the record; a series that hadn't started yet is deleted. Deleting a task deletes its blocks.
+- **Protection** says whether the time may be booked over. It is set per block, or else follows the task: blocks for high-priority tasks are protected. `is_protected` is resolved when read; a sync client works it out from `protected` and the task. A calendar sync will write protected blocks as busy and the rest as free.
 
 ## Memory budget
 
@@ -66,6 +85,7 @@ The server is meant to run on a metered host where RAM is the main cost, so thes
 | Backups in-process | A sidecar such as Litestream would roughly double resident memory. |
 | Hand-written SigV4 over `ureq` + `rustls`/`ring` | An AWS SDK would pull in a second async stack. The client is built only when a backup runs. |
 | MCP over the official SDK (`rmcp`), stateless | Mounted on the same router and runtime, with no sessions, so an idle client costs nothing. Tool definitions are generated ahead of time into `api/mcp-tools.json` and embedded: building the OpenAPI document at startup left about 1.7 MB of freed heap behind. |
+| Repeating tasks and blocks stored once | A series is one row; occurrences are worked out only for the agenda being answered (at most 63 days, 1,000 dates a block), and dropped with the response. |
 | Stateless sign-ins | A sign-in in progress is carried in the consent form and Google's `state`, signed, rather than held by the server. Only codes issued after an allowed person signs in are kept, for a minute, at most 32. Grants and tokens are rows in SQLite. |
 | The curator over the same `ureq` client | One queue and one task on the existing runtime. A request borrows a blocking thread only while it is in flight, so an idle curator costs almost nothing. The time zone database is compiled in (about 400 KB of binary, not RAM), since the image has no `/usr/share/zoneinfo`. |
 
@@ -99,7 +119,7 @@ Tests cover `plan`'s rules, the reply parsing, and the whole path through the ro
 
 [`mcp`](../crates/taskdeck-server/src/mcp.rs) serves `/mcp`, the Model Context Protocol's streamable HTTP transport, so assistants such as Claude can use the tasks directly.
 
-- **Tools:** twelve, each wrapping one REST operation: list, get, create, update, complete, reopen, move and delete tasks, a task's history, and listing lists, projects and categories. Each tool's description and input schema come from that operation in the OpenAPI document, inlined so the schema stands alone, and are checked in as `api/mcp-tools.json` (a test fails if it drifts). A call runs the same `db` function the REST handler does. Results are compact JSON without sync fields (`rev`, `position`) or empty values, to save the assistant tokens.
+- **Tools:** nineteen, each wrapping one REST operation: list, get, create, update, complete, skip, reopen, move and delete tasks, a task's history, listing lists, projects and categories, the agenda, and listing, creating, updating, skipping a day of and deleting time blocks. The instructions explain due dates against blocks and the repeat grammar, and tell the assistant to read the agenda before planning a day. Each tool's description and input schema come from that operation in the OpenAPI document, inlined so the schema stands alone, and are checked in as `api/mcp-tools.json` (a test fails if it drifts). A call runs the same `db` function the REST handler does. Results are compact JSON without sync fields (`rev`, `position`) or empty values, to save the assistant tokens.
 - **Stateless:** no MCP sessions, and plain JSON responses rather than event streams. The SDK's `Host` allow-list (a guard against DNS rebinding for unauthenticated local servers) is off, since every request needs a bearer token.
 - **Auth:** `/mcp` takes an API token, or an OAuth access token issued for `/mcp`. `/v1` doesn't take OAuth tokens. Without a valid token the 401 points to the OAuth metadata, which is how clients find out how to sign in.
 

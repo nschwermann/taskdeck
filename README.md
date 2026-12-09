@@ -78,6 +78,7 @@ docker exec <container> /taskdeck-server token create laptop
 | `TASKDECK_ADDR` | — | The address to listen on, e.g. `127.0.0.1:9000`. |
 | `PORT` | `8080` | Used when `TASKDECK_ADDR` is unset; hosts such as Railway set it. Listens on `[::]`. |
 | `TASKDECK_LOG` | `info` | Log level: `error`, `warn`, `info`, `debug` or `trace`. |
+| `TASKDECK_TIME_ZONE` | `UTC` | Your IANA time zone, such as `America/Chicago`. It decides what "today" means for repeating tasks and the agenda, keeps a repeating task's reminder at the same clock time across daylight-saving changes, and is what the curator and MCP clients read dates in. |
 
 Backups to an S3-compatible bucket (Cloudflare R2, AWS S3, MinIO…) turn on when `TASKDECK_BACKUP_BUCKET` is set:
 
@@ -98,7 +99,7 @@ The curator turns on when `TASKDECK_CURATOR_API_KEY` is set. A few seconds after
 | `TASKDECK_CURATOR_API_KEY` | — | An Anthropic API key. Setting it turns the curator on. |
 | `TASKDECK_CURATOR_MODEL` | `claude-sonnet-5-5` | The Claude model to ask. |
 | `TASKDECK_CURATOR_DAILY_LIMIT` | `200` | The most tasks a day it sends to Claude; the rest stay as typed. A guard against a leaked token running up the bill. |
-| `TASKDECK_TIME_ZONE` | `UTC` | Your IANA time zone, such as `America/Chicago`, so "tomorrow" means your tomorrow. |
+| `TASKDECK_TIME_ZONE` | `UTC` | The same setting as above, so "tomorrow" means your tomorrow. |
 
 ### Backups and restore
 
@@ -134,7 +135,7 @@ Each token's name is recorded as the actor on everything it does, so a task's hi
 
 ### MCP for AI assistants
 
-`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has twelve tools: list, get, create, update, complete, reopen, move and delete tasks, see a task's history, and list your lists, projects and categories. Changes are recorded under the client's name.
+`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has nineteen tools: list, get, create, update, complete, skip, reopen, move and delete tasks, see a task's history, list your lists, projects and categories, read the agenda for some days, and list, create, update, skip a day of and delete time blocks. Changes are recorded under the client's name.
 
 Clients sign in with OAuth, and you sign in with Google. To turn it on:
 
@@ -185,7 +186,21 @@ taskdeck show 7c2e91ab                       # short id: the last 8 characters o
 taskdeck edit 7c2e91ab --due tomorrow --add-tag waiting   # --no-due, --no-remind, … clear a field
 taskdeck done 7c2e91ab                       # also reopen, rm
 taskdeck lists | projects | categories
+
+taskdeck add "Water plants" --due today --repeat "every 3 days after done"
+taskdeck edit 7c2e91ab --repeat "every month on last fri"   # --no-repeat stops it
+taskdeck skip 7c2e91ab                       # move a repeating task on without doing it
+
+taskdeck block add 7c2e91ab --on tomorrow --start 09:00 --length 3h --repeat "every weekday"
+taskdeck block add --title Focus --start 14:00 --length 90m --protect
+taskdeck block ls                            # also block edit, block rm, block skip <id> <date>
+taskdeck agenda                              # today: blocks by time, then what's due
+taskdeck agenda tomorrow --days 7
 ```
+
+**Repeating tasks.** `--repeat` takes a phrase: `every day`, `every 3 days`, `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`, `every month on last day`, `every month on 2nd tue`, `every year on dec 24`. Add `after done` to count from when you finish (`every 2 weeks after done`) and `until 2027-06-01` to end it. A repeating task stays one task: `done` moves its due date to the next occurrence (the first after both the old due date and today), carries its reminder and subtasks along, and the history keeps every completion. A rule that has run out closes the task.
+
+**Time blocks** are when you'll work on something, separate from when it's due. A block has a day, a local start time and a length, and either belongs to a task or stands alone with a title. A task can have many blocks, and a block can repeat: "3 hours every weekday until it's done" is one repeating block, and it ends on its own when the task is done. Blocks for high-priority tasks are *protected* unless you say `--no-protect`; protection is what a calendar sync will use to mark the time busy.
 
 Short ids are the *end* of the id, because a UUIDv7 starts with its timestamp. Any unambiguous start or end of 4 or more characters works.
 
@@ -226,9 +241,10 @@ All endpoints except `/healthz` need `Authorization: Bearer <token>`. Errors are
 | | |
 | --- | --- |
 | `GET/POST /v1/tasks`, `GET/PATCH/DELETE /v1/tasks/{id}` | Tasks and subtasks. Filter by list, status, project, category, tag or due date. |
-| `POST /v1/tasks/{id}/complete` · `/reopen` · `/move` | Status changes and placement. The server assigns positions. |
+| `POST /v1/tasks/{id}/complete` · `/reopen` · `/skip` · `/move` | Status changes and placement. The server assigns positions. A repeating task moves to its next due date instead of closing. |
 | `GET/POST /v1/tasks/{id}/events` | A task's history, and client events such as `agent_launched`. |
-| `/v1/lists`, `/v1/projects`, `/v1/categories` | The same CRUD shape. |
+| `/v1/lists`, `/v1/projects`, `/v1/categories`, `/v1/blocks` | The same CRUD shape. `POST /v1/blocks/{id}/skip` drops one day of a repeating block. |
+| `GET /v1/agenda?from=&to=` | The plan for up to 63 days: each block occurrence, what's due, and what's overdue. |
 | `GET /v1/changes?since=<cursor>` | Everything written since the cursor, deletions included. This is how apps stay in sync. |
 
 ## Memory
@@ -243,6 +259,8 @@ Measured with `docker stats` on the release image (arm64, SQLite page cache capp
 | Backups on: idle, then just after an upload to R2 | 1.9 MiB, then 2.2 MiB |
 | With MCP: idle | 1.4 MiB |
 | With MCP: after 100 creates and 100 full-list reads (600 tasks) over `/mcp` | 2.6 MiB |
+| With scheduling: idle | 1.4 MiB |
+| With scheduling: after 300 tasks, 100 repeating blocks and 50 month-long agendas | 2.3 MiB |
 
 The memory stays this low by design. One OS thread runs everything, and one SQLite connection with a small, fixed page cache does all the I/O. There are no sidecars, and backups run inside the process.
 
@@ -263,9 +281,10 @@ make -C apple test                                      # TaskdeckKit (Swift)
 2. ✅ **CLI, agent skill and deploy:** `taskdeck` for the terminal and for agents, backups to S3-compatible storage, and the Railway deploy.
 3. ✅ **TaskdeckKit and the Mac app:** the generated Swift client, the sync engine and local store, and the main window.
 4. ✅ **Remote MCP server:** an `/mcp` endpoint, so AI assistants such as Claude can read and edit tasks over the Model Context Protocol. Clients sign in with OAuth, and the server hands the login itself to Google.
-5. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
-6. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
-7. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.
+5. **Scheduling:** repeating tasks, time blocks and the agenda are in the server, the CLI and MCP. Next: Google Calendar (read busy times, write blocks to a Taskdeck calendar, busy when protected and free otherwise), then repeat rules and blocks in the apps, then a day and week calendar view with drag and drop.
+6. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
+7. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
+8. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.
 
 ## Security
 

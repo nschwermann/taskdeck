@@ -15,14 +15,23 @@ taskdeck add "Short title" --notes "Why, links, done-when" --due 2026-12-24 --ti
 taskdeck add "Call the bank" --remind "2026-12-09 08:00" -p 2 --project <slug> --category <slug> -t errand
 taskdeck show <id>                            # notes, subtasks, reminder
 taskdeck edit <id> --due tomorrow --add-tag waiting    # --no-due, --no-remind, --no-project… clear a field
-taskdeck done <id>                            # also: reopen, rm
+taskdeck done <id>                            # also: reopen, rm; a repeating task moves to its next date
 taskdeck lists | projects | categories
+
+taskdeck add "Water plants" --due today --repeat "every 3 days after done"
+taskdeck skip <id>                            # a repeating task's next occurrence, without doing this one
+taskdeck agenda [today|tomorrow|DATE] [--days N]   # time blocks by time, then what's due
+taskdeck block add <task-id> --on tomorrow --start 09:00 --length 3h [--repeat "every weekday"]
+taskdeck block add --title Focus --start 14:00 --length 90m   # a block without a task
+taskdeck block ls | edit <id> | rm <id> | skip <id> <date>
 ```
 
 - **Ids:** the 8-character short id from `ls` works anywhere an id does.
 - **`--json`** prints the API's own objects. Use it whenever you need to read results, not just show them.
 - **Title short, detail in `--notes`.** Put the why, any links or file paths, and what "done" means in the notes.
 - **Dates:** `--due` is a day (`YYYY-MM-DD`, `today`, `tomorrow`); add `--time HH:MM` only when the user gave a time. `--remind` takes the user's local `"YYYY-MM-DD HH:MM"`. Don't invent deadlines or reminders.
+- **Repeating:** `--repeat` takes a phrase: `every day`, `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15` / `on last day` / `on 2nd tue`, `every year on dec 24`, plus `after done` (count from completion) or `until YYYY-MM-DD`. `--no-repeat` stops it. Only top-level tasks with a due date repeat.
+- **Due date vs time block:** the due date is when it must be done; a block is when the user will work on it (local time, ending by midnight). Blocks for priority-3 tasks are protected time unless `--no-protect`. Check `taskdeck agenda` before planning a day, and ask before filling someone's calendar.
 - **Project, category and tags** are slugs. Run `taskdeck projects` / `categories` and use one that exists; don't guess. Tags are free (`-t`, repeatable).
 - **The list** defaults to the first one (the inbox). Use `--list NAME` only when the user names a list.
 - **Ask before completing, deleting or bulk-adding.** Adding the one task the user asked for is fine. Don't mark tasks done, delete them, or add a batch without their OK.
