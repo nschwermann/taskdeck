@@ -278,6 +278,7 @@ Measured with `docker stats` on the release image (arm64, SQLite page cache capp
 | With MCP: after 100 creates and 100 full-list reads (600 tasks) over `/mcp` | 2.6 MiB |
 | With scheduling: idle | 1.4 MiB |
 | With scheduling: after 300 tasks, 100 repeating blocks and 50 month-long agendas | 2.3 MiB |
+| With Google Calendar: idle, Google client configured (the block writer waiting) | 1.4–1.7 MiB, the same as without |
 
 The memory stays this low by design. One OS thread runs everything, and one SQLite connection with a small, fixed page cache does all the I/O. There are no sidecars, and backups run inside the process.
 
