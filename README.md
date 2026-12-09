@@ -1,12 +1,12 @@
 # Taskdeck
 
-A self-hosted task system for one person and their coding agents. A tiny Rust server keeps the tasks. Native apps (macOS now, iOS next) let you work with them, and a CLI lets agents read and write them under their own identity. One click hands a task to a Claude agent in [Herdr](https://herdr.dev).
+A self-hosted task system for one person and their coding agents. A tiny Rust server keeps the tasks. Native apps for macOS and iOS let you work with them, and a CLI lets agents read and write them under their own identity. Next up: one click to hand a task to a Claude agent in [Herdr](https://herdr.dev).
 
 > **Status:** early. The server is deployed with off-site backups. The CLI and agent skill work, and the first Mac and iOS apps sync, edit and fire reminders. Launch agent and polish come next. See [the roadmap](#roadmap).
 
 ## Why
 
-Most task apps keep tasks in a shape agents can't use well: tags crammed into notes, no record of who changed what, an API built for something else. Taskdeck treats agents as first-class users. They get their own tokens, every change records its author, and the API has a single OpenAPI contract that the apps are generated from. It is also cheap to run: the whole server idles in about **1.3 MiB of RAM**.
+Most task apps keep tasks in a shape agents can't use well: tags crammed into notes, no record of who changed what, an API built for something else. Taskdeck treats agents as first-class users. They get their own tokens, every change records its author, and the API has a single OpenAPI contract that the apps are generated from. It is also cheap to run: the whole server idles in under **2 MiB of RAM**.
 
 ## Architecture
 
@@ -107,11 +107,13 @@ taskdeck-server backup restore   # newest snapshot into TASKDECK_DB; add a key t
 
 If the database file is missing when `serve` starts and backups are configured, the newest snapshot is restored automatically, so losing a volume costs at most one backup interval of changes.
 
+Snapshots are plain SQLite files, not encrypted by Taskdeck, so keep the bucket private and rely on the provider's encryption at rest. They include token hashes, never token secrets.
+
 ### Deploying to Railway
 
 1. Create a service from this repository. Railway builds the `Dockerfile`.
-2. Add a volume mounted at `/data`.
-3. Set the health check path to `/healthz`. Leave App Sleeping off: the server idles at about 1.4 MiB, so sleeping saves almost nothing, and it would pause the backup timer.
+2. Add a volume mounted at `/data`, and set `RAILWAY_RUN_UID=0`: Railway mounts volumes owned by root, and the image otherwise runs unprivileged.
+3. Set the health check path to `/healthz`. Leave App Sleeping off: the server idles under 2 MiB, so sleeping saves almost nothing, and it would pause the backup timer.
 4. Set the `TASKDECK_BACKUP_*` variables above, and the curator's if you want it.
 5. Create tokens over SSH: `railway ssh -- /taskdeck-server token create mac`.
 
@@ -206,7 +208,7 @@ Measured with `docker stats` on the release image (arm64, SQLite page cache capp
 
 | State | RAM |
 | --- | --- |
-| Idle after start | 1.3 MiB |
+| Idle after start (curator off; it adds about 0.2 MiB) | 1.3 MiB |
 | After creating 500 tasks | 2.2 MiB |
 | After 300 full-list reads and a full sync of those 500 tasks | 2.0 MiB |
 | Backups on: idle, then just after an upload to R2 | 1.9 MiB, then 2.2 MiB |
@@ -230,7 +232,11 @@ make -C apple test                                      # TaskdeckKit (Swift)
 3. ✅ **TaskdeckKit and the Mac app:** the generated Swift client, the sync engine and local store, and the main window.
 4. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
 5. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
-6. **iOS app.** A first version shares the Mac app's views; background refresh and widgets are next.
+6. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.
+
+## Security
+
+What the server trusts, what the curator may change, and the known limits are in [SECURITY.md](SECURITY.md).
 
 ## License
 

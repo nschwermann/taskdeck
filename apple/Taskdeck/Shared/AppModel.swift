@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 import TaskdeckKit
 import UserNotifications
 
@@ -13,6 +14,7 @@ final class AppModel {
     private(set) var serverURL: URL?
 
     private let credentials = CredentialStore()
+    private static let log = Logger(subsystem: "Taskdeck", category: "app")
     private var syncLoop: Task<Void, Never>?
 
     init() {
@@ -25,9 +27,7 @@ final class AppModel {
 
     /// Checks the server and token, then signs in.
     func signIn(server: String, token: String) async throws {
-        var text = server.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.contains("://") { text = "https://" + text }
-        guard let url = URL(string: text), url.host() != nil else { throw SignInError.badURL }
+        let url = try ServerAddress.parse(server)
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw SignInError.noToken }
         try await APIRemote(serverURL: url, token: token).verify()
@@ -70,21 +70,27 @@ final class AppModel {
 
     private func open(_ credentials: Credentials) {
         serverURL = credentials.serverURL
-        let persistence = (try? FilePersistence.forServer(credentials.serverURL)) ?? nil
+        let persistence: any SnapshotPersistence
+        do {
+            persistence = try FilePersistence.forServer(credentials.serverURL)
+        } catch {
+            // Still usable, just without an offline copy.
+            Self.log.error("Keeping tasks in memory only; couldn't open the local copy: \(error)")
+            persistence = MemoryPersistence()
+        }
         store = TaskdeckStore(
             remote: APIRemote(serverURL: credentials.serverURL, token: credentials.token),
-            persistence: persistence.map { $0 as any SnapshotPersistence } ?? MemoryPersistence(),
+            persistence: persistence,
             reminders: NotificationReminders()
         )
     }
 }
 
 enum SignInError: LocalizedError {
-    case badURL, noToken
+    case noToken
 
     var errorDescription: String? {
         switch self {
-        case .badURL: "That doesn't look like a server address."
         case .noToken: "Paste a token from `taskdeck-server token create`."
         }
     }

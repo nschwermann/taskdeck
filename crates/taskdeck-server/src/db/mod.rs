@@ -137,6 +137,10 @@ impl Db {
 
     /// Writes a consistent copy of the database to `path` (`VACUUM INTO`) and
     /// returns the revision it captured. `path` must not exist.
+    ///
+    /// This holds the connection for the whole copy, so requests wait for it.
+    /// For one person's tasks (a few MB at most) that's milliseconds; a much
+    /// larger database would want a second, read-only connection here.
     pub fn snapshot_to(&self, path: &Path) -> AppResult<i64> {
         let conn = self.lock();
         let rev = conn.query_row("SELECT value FROM change_counter", [], |row| row.get(0))?;

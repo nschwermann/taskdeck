@@ -26,7 +26,7 @@ let package = Package(
             plugins: [.plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")]
         ),
         // Domain model, sync engine, local store and app state. The apps depend
-        // only on this target; generated types stay behind `RemoteService`.
+        // only on this target; generated types stay behind `TaskdeckRemote`.
         .target(name: "TaskdeckKit", dependencies: ["TaskdeckAPI"]),
         .testTarget(name: "TaskdeckKitTests", dependencies: ["TaskdeckKit"]),
     ]

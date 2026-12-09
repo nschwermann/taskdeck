@@ -28,6 +28,84 @@ async fn health_needs_no_token_but_v1_does() {
 }
 
 #[tokio::test]
+async fn every_v1_route_needs_a_token() {
+    let app = TestApp::new();
+    let routes = [
+        (Method::GET, "/v1/lists"),
+        (Method::POST, "/v1/lists"),
+        (Method::GET, "/v1/lists/x"),
+        (Method::PATCH, "/v1/lists/x"),
+        (Method::DELETE, "/v1/lists/x"),
+        (Method::GET, "/v1/tasks"),
+        (Method::POST, "/v1/tasks"),
+        (Method::GET, "/v1/tasks/x"),
+        (Method::PATCH, "/v1/tasks/x"),
+        (Method::DELETE, "/v1/tasks/x"),
+        (Method::POST, "/v1/tasks/x/complete"),
+        (Method::POST, "/v1/tasks/x/reopen"),
+        (Method::POST, "/v1/tasks/x/move"),
+        (Method::GET, "/v1/tasks/x/events"),
+        (Method::POST, "/v1/tasks/x/events"),
+        (Method::GET, "/v1/projects"),
+        (Method::POST, "/v1/projects"),
+        (Method::GET, "/v1/projects/x"),
+        (Method::PATCH, "/v1/projects/x"),
+        (Method::DELETE, "/v1/projects/x"),
+        (Method::GET, "/v1/categories"),
+        (Method::POST, "/v1/categories"),
+        (Method::GET, "/v1/categories/x"),
+        (Method::PATCH, "/v1/categories/x"),
+        (Method::DELETE, "/v1/categories/x"),
+        (Method::GET, "/v1/changes?since=0"),
+    ];
+    for (method, uri) in routes {
+        let body = (method == Method::POST || method == Method::PATCH).then(|| json!({}));
+        let (status, _) = app.send_as(None, method.clone(), uri, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn oversized_input_is_refused() {
+    let app = TestApp::new();
+    // Too big to read at all: refused before it's parsed.
+    let (status, body) = app
+        .send(
+            Method::POST,
+            "/v1/tasks",
+            Some(json!({ "title": "x".repeat(200_000) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("length limit"),
+        "{body}"
+    );
+
+    let (status, _) = app
+        .send(
+            Method::POST,
+            "/v1/tasks",
+            Some(json!({ "title": "Imported", "external_id": "x".repeat(600) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let task = app.task(json!({ "title": "Launch me" })).await;
+    let (status, _) = app
+        .send(
+            Method::POST,
+            &format!("/v1/tasks/{task}/events"),
+            Some(json!({ "kind": "agent_launched", "data": { "blob": "x".repeat(5000) } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn errors_are_problem_details() {
     let app = TestApp::new();
     let (status, body) = app.send(Method::GET, "/v1/tasks/missing", None).await;

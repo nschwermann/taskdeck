@@ -60,6 +60,12 @@ final class GlobalHotKey {
         self.action = action
     }
 
+    // The Carbon handler holds an unretained pointer to self, so it must go first.
+    isolated deinit {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let handler { RemoveEventHandler(handler) }
+    }
+
     /// Registers `shortcut` in place of the current one. Returns false if
     /// another app already holds it. `nil` just unregisters.
     @discardableResult
@@ -67,14 +73,14 @@ final class GlobalHotKey {
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = nil
         guard let shortcut else { return true }
-        installHandler()
+        guard installHandler() else { return false }
         let id = EventHotKeyID(signature: OSType(0x5444_4B31), id: 1) // "TDK1"
         let status = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &hotKey)
         return status == noErr
     }
 
-    private func installHandler() {
-        guard handler == nil else { return }
+    private func installHandler() -> Bool {
+        guard handler == nil else { return true }
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         // Carbon delivers hotkey events on the main thread.
         let callback: EventHandlerUPP = { _, _, context in
@@ -83,6 +89,7 @@ final class GlobalHotKey {
             MainActor.assumeIsolated { hotKey.action() }
             return noErr
         }
-        InstallEventHandler(GetApplicationEventTarget(), callback, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        let status = InstallEventHandler(GetApplicationEventTarget(), callback, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        return status == noErr
     }
 }

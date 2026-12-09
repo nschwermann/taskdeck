@@ -112,15 +112,32 @@ pub fn parse_url(text: &str) -> Result<Option<String>, String> {
     Ok(url)
 }
 
-/// Checks the URL's scheme and drops a trailing slash.
+/// Checks the URL's scheme and drops a trailing slash. Plain `http://` is
+/// only allowed to this machine, since every request carries the token.
 pub fn normalize_url(url: &str) -> Result<String, CliError> {
     let url = url.trim().trim_end_matches('/');
-    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() <= "https://".len() {
+    let authority = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://").filter(|rest| is_loopback(rest)));
+    if authority.is_none_or(str::is_empty) {
         return Err(CliError::Config(format!(
-            "the server URL must start with https:// (or http://), got `{url}`"
+            "the server URL must start with https:// (http:// only for localhost), got `{url}`"
         )));
     }
     Ok(url.to_owned())
+}
+
+/// Whether the part of a URL after `http://` points at this machine.
+fn is_loopback(rest: &str) -> bool {
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority.rsplit_once(':').map_or(authority, |(host, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            host
+        } else {
+            authority
+        }
+    });
+    host == "localhost" || host == "[::1]" || host.starts_with("127.")
 }
 
 #[cfg(target_os = "macos")]
@@ -186,5 +203,8 @@ mod tests {
         );
         assert!(normalize_url("x.example").is_err());
         assert!(normalize_url("https://").is_err());
+        assert!(normalize_url("http://localhost:8080/").is_ok());
+        assert!(normalize_url("http://x.example").is_err());
+        assert!(normalize_url("http://localhost.x.example").is_err());
     }
 }

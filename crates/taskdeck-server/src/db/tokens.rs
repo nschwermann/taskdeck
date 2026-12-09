@@ -15,8 +15,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use taskdeck_core::{Timestamp, ValidationError, text};
 
-use super::new_id;
 use super::rows::{self, col};
+use super::{Writer, new_id};
 use crate::error::{AppError, AppResult};
 
 /// Every secret starts with this, so a leaked one is easy to recognise (and
@@ -120,8 +120,14 @@ fn new_secret() -> String {
 
 /// Creates a token and returns its details and its secret. The secret can't
 /// be recovered later.
-pub fn create(conn: &Connection, name: &str, kind: TokenKind) -> AppResult<(TokenInfo, String)> {
+///
+/// Token writes bump the change counter like any other write, so the next
+/// backup includes them: a restore must not lose a new token or bring back a
+/// revoked one.
+pub fn create(w: &mut Writer<'_>, name: &str, kind: TokenKind) -> AppResult<(TokenInfo, String)> {
     let name = text::title("name", name)?;
+    w.rev()?;
+    let conn = w.conn();
     let secret = new_secret();
     let id = new_id();
     conn.execute(
@@ -149,8 +155,9 @@ pub fn all(conn: &Connection) -> AppResult<Vec<TokenInfo>> {
 }
 
 /// Revokes the active token called `name`.
-pub fn revoke(conn: &Connection, name: &str) -> AppResult<()> {
-    let revoked = conn.execute(
+pub fn revoke(w: &mut Writer<'_>, name: &str) -> AppResult<()> {
+    w.rev()?;
+    let revoked = w.conn().execute(
         "UPDATE tokens SET revoked_at = ?2 WHERE name = ?1 AND revoked_at IS NULL",
         params![name, Timestamp::now().as_str()],
     )?;
@@ -210,11 +217,10 @@ mod tests {
     #[test]
     fn a_created_token_authenticates_until_revoked() {
         let db = Db::open_in_memory().unwrap();
+        let (info, secret) = db.write(|w| create(w, "laptop", TokenKind::Device)).unwrap();
+        assert!(secret.starts_with(SECRET_PREFIX));
+        assert_eq!(info.name, "laptop");
         db.read(|conn| {
-            let (info, secret) = create(conn, "laptop", TokenKind::Device)?;
-            assert!(secret.starts_with(SECRET_PREFIX));
-            assert_eq!(info.name, "laptop");
-
             let actor = authenticate(conn, &secret)?.expect("valid token");
             assert_eq!(
                 actor,
@@ -225,40 +231,45 @@ mod tests {
             );
             assert!(authenticate(conn, "tdk_wrong")?.is_none());
             assert!(authenticate(conn, "no-prefix")?.is_none());
-
-            revoke(conn, "laptop")?;
-            assert!(authenticate(conn, &secret)?.is_none());
-            // The name is free again once revoked.
-            create(conn, "laptop", TokenKind::Device)?;
             Ok(())
         })
         .unwrap();
+
+        db.write(|w| revoke(w, "laptop")).unwrap();
+        assert!(db.read(|conn| authenticate(conn, &secret)).unwrap().is_none());
+        // The name is free again once revoked.
+        db.write(|w| create(w, "laptop", TokenKind::Device)).unwrap();
     }
 
     #[test]
     fn active_names_are_unique() {
         let db = Db::open_in_memory().unwrap();
-        db.read(|conn| {
-            create(conn, "agent", TokenKind::Agent)?;
-            assert!(matches!(
-                create(conn, "agent", TokenKind::Agent),
-                Err(AppError::Conflict(_))
-            ));
-            Ok(())
-        })
-        .unwrap();
+        db.write(|w| create(w, "agent", TokenKind::Agent)).unwrap();
+        assert!(matches!(
+            db.write(|w| create(w, "agent", TokenKind::Agent)),
+            Err(AppError::Conflict(_))
+        ));
     }
 
     #[test]
     fn only_the_hash_is_stored() {
         let db = Db::open_in_memory().unwrap();
-        db.read(|conn| {
-            let (_, secret) = create(conn, "x", TokenKind::Device)?;
-            let stored: String = conn.query_row("SELECT hash FROM tokens", [], |r| r.get(0))?;
-            assert_ne!(stored, secret);
-            assert_eq!(stored, hash(&secret));
-            Ok(())
-        })
-        .unwrap();
+        let (_, secret) = db.write(|w| create(w, "x", TokenKind::Device)).unwrap();
+        let stored: String = db
+            .read(|conn| Ok(conn.query_row("SELECT hash FROM tokens", [], |r| r.get(0))?))
+            .unwrap();
+        assert_ne!(stored, secret);
+        assert_eq!(stored, hash(&secret));
+    }
+
+    #[test]
+    fn token_changes_move_the_revision_so_backups_include_them() {
+        let db = Db::open_in_memory().unwrap();
+        let before = db.revision().unwrap();
+        db.write(|w| create(w, "phone", TokenKind::Device)).unwrap();
+        let created = db.revision().unwrap();
+        assert!(created > before);
+        db.write(|w| revoke(w, "phone")).unwrap();
+        assert!(db.revision().unwrap() > created);
     }
 }

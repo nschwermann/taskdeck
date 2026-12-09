@@ -18,7 +18,7 @@ pub mod tasks;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{FromRequest, FromRequestParts, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -59,6 +59,9 @@ impl AppState {
     }
 }
 
+/// The largest request body the API accepts.
+const MAX_BODY_BYTES: usize = 128 * 1024;
+
 /// Builds the whole application: `/healthz` plus the authenticated `/v1` API.
 pub fn router(state: AppState) -> Router {
     let v1 = Router::new()
@@ -91,6 +94,9 @@ pub fn router(state: AppState) -> Router {
                 .delete(categories::delete),
         )
         .route("/changes", get(changes::since))
+        // The largest valid body (a task with 20,000 characters of notes) is
+        // well under this; axum's default would allow 2 MiB.
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_token));
 
     Router::new()

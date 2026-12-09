@@ -196,36 +196,34 @@ fn manage_backups(db_path: &Path, config: &BackupConfig, action: BackupAction) -
 }
 
 fn manage_tokens(db: &Db, action: TokenAction) -> taskdeck_server::error::AppResult<()> {
-    db.read(|conn| {
-        match action {
-            TokenAction::Create { name, kind } => {
-                let (info, secret) = tokens::create(conn, &name, kind)?;
-                eprintln!(
-                    "Created {} token `{}`. Store the secret now; it can't be shown again:",
-                    info.kind, info.name
+    match action {
+        TokenAction::Create { name, kind } => {
+            let (info, secret) = db.write(|w| tokens::create(w, &name, kind))?;
+            eprintln!(
+                "Created {} token `{}`. Store the secret now; it can't be shown again:",
+                info.kind, info.name
+            );
+            println!("{secret}");
+        }
+        TokenAction::List => {
+            for token in db.read(tokens::all)? {
+                let state = match (&token.revoked_at, &token.last_used_at) {
+                    (Some(at), _) => format!("revoked {at}"),
+                    (None, Some(at)) => format!("last used {at}"),
+                    (None, None) => "never used".to_owned(),
+                };
+                println!(
+                    "{:<24} {:<7} created {}  {state}",
+                    token.name, token.kind, token.created_at
                 );
-                println!("{secret}");
-            }
-            TokenAction::List => {
-                for token in tokens::all(conn)? {
-                    let state = match (&token.revoked_at, &token.last_used_at) {
-                        (Some(at), _) => format!("revoked {at}"),
-                        (None, Some(at)) => format!("last used {at}"),
-                        (None, None) => "never used".to_owned(),
-                    };
-                    println!(
-                        "{:<24} {:<7} created {}  {state}",
-                        token.name, token.kind, token.created_at
-                    );
-                }
-            }
-            TokenAction::Revoke { name } => {
-                tokens::revoke(conn, &name)?;
-                eprintln!("Revoked `{name}`.");
             }
         }
-        Ok(())
-    })
+        TokenAction::Revoke { name } => {
+            db.write(|w| tokens::revoke(w, &name))?;
+            eprintln!("Revoked `{name}`.");
+        }
+    }
+    Ok(())
 }
 
 /// Serves the API on a single-threaded runtime until SIGINT or SIGTERM,

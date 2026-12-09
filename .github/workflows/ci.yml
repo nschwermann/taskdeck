@@ -26,6 +26,14 @@ jobs:
       # Includes the check that api/openapi.yaml matches the code.
       - run: cargo test --workspace --locked
 
+  audit:
+    name: Dependency audit (RustSec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
+
   image:
     name: Container image
     runs-on: ubuntu-latest

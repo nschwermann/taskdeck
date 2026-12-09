@@ -22,7 +22,7 @@ impl Server {
         let state = AppState::new(Db::open_in_memory().unwrap());
         let (_, token) = state
             .db
-            .read(|conn| tokens::create(conn, "claude", TokenKind::Agent))
+            .write(|w| tokens::create(w, "claude", TokenKind::Agent))
             .unwrap();
         state
             .db

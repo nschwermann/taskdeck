@@ -46,3 +46,20 @@ import Testing
         #expect(AppLink(URL(string: "https://dictate")!) == nil)
     }
 }
+
+@Suite struct ServerAddressTests {
+    @Test func addsHTTPSWhenNoSchemeIsTyped() throws {
+        #expect(try ServerAddress.parse(" tasks.example.com ").absoluteString == "https://tasks.example.com")
+    }
+
+    @Test func allowsPlainHTTPOnlyForThisMachine() throws {
+        #expect(try ServerAddress.parse("http://localhost:8080").port == 8080)
+        #expect(try ServerAddress.parse("http://127.0.0.1:8080").host() == "127.0.0.1")
+        #expect(throws: ServerAddress.Problem.insecure) { try ServerAddress.parse("http://tasks.example.com") }
+    }
+
+    @Test func rejectsNonsense() {
+        #expect(throws: ServerAddress.Problem.invalid) { try ServerAddress.parse("ftp://tasks.example.com") }
+        #expect(throws: ServerAddress.Problem.invalid) { try ServerAddress.parse("https://") }
+    }
+}

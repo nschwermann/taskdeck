@@ -3,17 +3,19 @@ import Speech
 
 /// Streams the microphone into the speech recognizer and reports what it hears.
 ///
-/// The audio tap and the recognizer call back on their own threads, so this
-/// lives outside the main actor and hands every result to it. It is only
-/// started and stopped from the main actor.
-final class SpeechRecognizer: @unchecked Sendable {
+/// Everything here runs on the main actor except two callbacks: the audio tap
+/// (on the realtime audio thread) and the recognizer's result handler. Neither
+/// touches this object's state. The tap captures the request it feeds, and
+/// both hand their results to the main actor.
+@MainActor
+final class SpeechRecognizer {
     enum Failure: LocalizedError {
         case speechDenied, microphoneDenied, unavailable
 
         var errorDescription: String? {
             switch self {
-            case .speechDenied: "Taskdeck isn't allowed to use speech recognition. Turn it on in Settings › Privacy & Security."
-            case .microphoneDenied: "Taskdeck isn't allowed to use the microphone. Turn it on in Settings › Privacy & Security."
+            case .speechDenied: "Taskdeck isn't allowed to use speech recognition. Turn it on in Privacy & Security settings."
+            case .microphoneDenied: "Taskdeck isn't allowed to use the microphone. Turn it on in Privacy & Security settings."
             case .unavailable: "Speech recognition isn't available right now."
             }
         }
@@ -65,37 +67,53 @@ final class SpeechRecognizer: @unchecked Sendable {
         self.request = request
 
         let input = engine.inputNode
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
-            self?.request?.append(buffer)
-            let loudness = Self.loudness(of: buffer)
-            Task { @MainActor in level(loudness) }
-        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), block: Self.tap(feeding: request, level: level))
         engine.prepare()
         try engine.start()
 
-        task = recognizer.recognitionTask(with: request) { result, _ in
-            // Errors end the task; the pause detector decides what happens next.
-            guard let result else { return }
-            let text = result.bestTranscription.formattedString
-            Task { @MainActor in heard(text) }
-        }
+        task = recognizer.recognitionTask(with: request, resultHandler: Self.results(to: heard))
     }
 
     func stop() {
-        guard request != nil else { return }
+        guard let request else { return }
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        request?.endAudio()
+        request.endAudio()
         task?.cancel()
-        request = nil
+        self.request = nil
         task = nil
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 
+    /// The audio tap. Built outside the main actor because it runs on the
+    /// realtime audio thread; it only appends to the request it was given.
+    private nonisolated static func tap(
+        feeding request: SFSpeechAudioBufferRecognitionRequest,
+        level: @escaping @MainActor (Float) -> Void
+    ) -> AVAudioNodeTapBlock {
+        return { buffer, _ in
+            request.append(buffer)
+            let loudness = loudness(of: buffer)
+            Task { @MainActor in level(loudness) }
+        }
+    }
+
+    /// The recognizer's result handler. Errors end the task; the pause
+    /// detector decides what happens next.
+    private nonisolated static func results(
+        to heard: @escaping @MainActor (String) -> Void
+    ) -> @Sendable (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { result, _ in
+            guard let result else { return }
+            let text = result.bestTranscription.formattedString
+            Task { @MainActor in heard(text) }
+        }
+    }
+
     /// The buffer's RMS level, mapped from -50…0 dB onto 0…1.
-    private static func loudness(of buffer: AVAudioPCMBuffer) -> Float {
+    private nonisolated static func loudness(of buffer: AVAudioPCMBuffer) -> Float {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
         let count = Int(buffer.frameLength)
         var sum: Float = 0

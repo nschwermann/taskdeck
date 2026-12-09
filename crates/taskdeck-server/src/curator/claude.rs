@@ -116,7 +116,9 @@ pub fn parse_reply(body: &Value) -> Result<Suggestion, CuratorError> {
         .filter(|block| block["type"] == "text")
         .filter_map(|block| block["text"].as_str())
         .collect::<String>();
-    serde_json::from_str(&text).map_err(|e| CuratorError::Reply(format!("{e}: {text}")))
+    // The reply quotes the task, so only its size goes in the error (and the logs).
+    serde_json::from_str(&text)
+        .map_err(|e| CuratorError::Reply(format!("{e} in a {}-byte reply", text.len())))
 }
 
 /// The Claude Messages API.

@@ -13,7 +13,7 @@ public struct Credentials: Equatable, Sendable {
 }
 
 /// Saves the server URL in user defaults and the token in the Keychain. The
-/// token is never written to a file.
+/// token is never written to a file, and stays out of device backups.
 public struct CredentialStore: Sendable {
     private let service: String
     private let defaultsKey = "serverURL"
@@ -86,7 +86,7 @@ public struct CredentialStore: Sendable {
         guard status == errSecItemNotFound else { return status }
         var add = base
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(add as CFDictionary, nil)
     }
 

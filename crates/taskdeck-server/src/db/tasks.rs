@@ -348,7 +348,11 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
     let id = new_id();
     let rev = w.rev()?;
     let now = w.now().as_str().to_owned();
-    let external_id = input.external_id.clone();
+    let external_id = input
+        .external_id
+        .as_deref()
+        .map(|id| text::title("external_id", id))
+        .transpose()?;
     w.conn()
         .execute(
             "INSERT INTO tasks (id, list_id, parent_id, title, notes, status, due_date, due_time,
@@ -370,7 +374,7 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
                 serde_json::to_string(&tags).expect("slugs always serialize"),
                 position,
                 actor,
-                input.external_id,
+                external_id,
                 now,
                 rev,
             ],

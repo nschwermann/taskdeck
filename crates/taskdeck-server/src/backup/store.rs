@@ -41,17 +41,31 @@ pub struct Store {
     host: String,
 }
 
+/// Whether `authority` (`host[:port]`) names this machine.
+fn is_loopback(authority: &str) -> bool {
+    let host = authority.rsplit_once(':').map_or(authority, |(host, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            host
+        } else {
+            authority
+        }
+    });
+    host == "localhost" || host == "[::1]" || host.starts_with("127.")
+}
+
 impl Store {
     /// Checks the endpoint and builds the HTTP client.
     pub fn new(config: StoreConfig) -> Result<Self, BackupError> {
         let endpoint = config.endpoint.trim_end_matches('/').to_owned();
+        // Plain http only to this machine (a local MinIO, say): anywhere else it
+        // would send signed requests and the whole database in the clear.
         let host = endpoint
             .strip_prefix("https://")
-            .or_else(|| endpoint.strip_prefix("http://"))
+            .or_else(|| endpoint.strip_prefix("http://").filter(|host| is_loopback(host)))
             .filter(|host| !host.is_empty() && !host.contains('/'))
             .ok_or_else(|| {
                 BackupError::Config(format!(
-                    "the endpoint must look like https://host[:port], got `{}`",
+                    "the endpoint must look like https://host[:port] (http:// only for localhost), got `{}`",
                     config.endpoint
                 ))
             })?
@@ -221,17 +235,38 @@ mod tests {
         assert_eq!(xml_values(xml, "Missing").next(), None);
     }
 
-    #[test]
-    fn rejects_an_endpoint_without_a_scheme() {
-        let config = StoreConfig {
-            endpoint: "example.com".into(),
+    fn config(endpoint: &str) -> StoreConfig {
+        StoreConfig {
+            endpoint: endpoint.into(),
             bucket: "b".into(),
             region: "auto".into(),
             credentials: Credentials {
                 access_key_id: "id".into(),
                 secret_access_key: "secret".into(),
             },
-        };
-        assert!(matches!(Store::new(config), Err(BackupError::Config(_))));
+        }
+    }
+
+    #[test]
+    fn rejects_an_endpoint_without_a_scheme() {
+        assert!(matches!(
+            Store::new(config("example.com")),
+            Err(BackupError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn allows_plain_http_only_to_this_machine() {
+        assert!(Store::new(config("https://example.com")).is_ok());
+        assert!(Store::new(config("http://127.0.0.1:9000")).is_ok());
+        assert!(Store::new(config("http://localhost:9000/")).is_ok());
+        assert!(matches!(
+            Store::new(config("http://example.com")),
+            Err(BackupError::Config(_))
+        ));
+        assert!(matches!(
+            Store::new(config("http://localhost.example.com")),
+            Err(BackupError::Config(_))
+        ));
     }
 }

@@ -10,7 +10,7 @@ use taskdeck_core::api::{
 use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created};
 use crate::db::tokens::TokenKind;
 use crate::db::{events, tasks};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::openapi::{BadRequest, Conflict, Invalid, NotFound};
 
 /// Tasks matching the filters, in display order: by list, each top-level task
@@ -159,6 +159,10 @@ pub async fn events(
         .map(ApiJson)
 }
 
+/// The most JSON a client event may carry. Events are kept forever, so they
+/// hold small facts (which agent, which workspace), not documents.
+const MAX_EVENT_DATA_BYTES: usize = 4096;
+
 /// Records something a client did with a task, such as launching an agent on it.
 #[utoipa::path(post, operation_id = "recordTaskEvent", path = "/v1/tasks/{id}/events", tag = "tasks", request_body = NewTaskEvent,
     params(("id" = String, Path, description = "The task's id")),
@@ -173,6 +177,11 @@ pub async fn record_event(
         .write(|w| {
             tasks::get(w.conn(), &id)?;
             let data = input.data.unwrap_or(Value::Null);
+            if data.to_string().len() > MAX_EVENT_DATA_BYTES {
+                return Err(AppError::BadRequest(format!(
+                    "event data must be at most {MAX_EVENT_DATA_BYTES} bytes of JSON"
+                )));
+            }
             events::record(w, &id, input.kind.into(), &actor.name, data)
         })
         .map(Created)

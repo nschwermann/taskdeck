@@ -18,8 +18,11 @@ RUN cargo build --release --locked -p taskdeck-server \
 FROM busybox:1.37-musl
 COPY --from=build /taskdeck-server /taskdeck-server
 # Mount a volume at /data so the database outlives deploys.
-RUN mkdir /data
+RUN mkdir /data && chown 65532:65532 /data
 ENV TASKDECK_DB=/data/taskdeck.db
 EXPOSE 8080
+# Run unprivileged. Hosts that mount volumes owned by root need to run the
+# container as root instead (on Railway, set RAILWAY_RUN_UID=0).
+USER 65532:65532
 ENTRYPOINT ["/taskdeck-server"]
 CMD ["serve"]

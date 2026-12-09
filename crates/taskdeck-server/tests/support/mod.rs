@@ -29,7 +29,7 @@ impl TestApp {
         let state = configure(AppState::new(Db::open_in_memory().unwrap()));
         let (_, token) = state
             .db
-            .read(|conn| tokens::create(conn, "test", TokenKind::Device))
+            .write(|w| tokens::create(w, "test", TokenKind::Device))
             .unwrap();
         Self {
             router: router(state.clone()),
@@ -40,11 +40,7 @@ impl TestApp {
 
     /// Creates another token and returns its secret.
     pub fn token(&self, name: &str, kind: TokenKind) -> String {
-        self.state
-            .db
-            .read(|conn| tokens::create(conn, name, kind))
-            .unwrap()
-            .1
+        self.state.db.write(|w| tokens::create(w, name, kind)).unwrap().1
     }
 
     /// Sends a request with the default token.
