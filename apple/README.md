@@ -24,7 +24,9 @@ make install-ios DEVICE="My iPhone"
 ```
 
 - The build runs the OpenAPI generator plugin. Xcode asks you to trust it the first time; the Makefile passes `-skipPackagePluginValidation`.
-- Installing on an iPhone needs a team and Developer Mode on the phone (Settings → Privacy & Security). With a free Apple ID the app stops launching after 7 days until you reinstall it; a paid developer account lasts a year.
+- Installing on an iPhone needs a team and Developer Mode on the phone (Settings → Privacy & Security). With a free Apple ID (a personal team) the iOS app stops launching after 7 days until you run `make install-ios` again; a paid developer account lasts a year.
+- To find a personal team's id, pick the team once under Signing & Capabilities in Xcode, then read `OU=` from `security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject`.
+- The Mac app needs no provisioning profile, so a personal team's signature doesn't expire after 7 days there. A stable team signature also keeps the Keychain from asking again after each rebuild.
 - Without a team, `make install-mac` signs the Mac app to run locally.
 
 ## Signing in
