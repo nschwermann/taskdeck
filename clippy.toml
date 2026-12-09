@@ -1,2 +1,2 @@
 # Product and format names that are prose, not code, in doc comments.
-doc-valid-idents = ["OpenAPI", "UUIDv7", "SwiftUI", "SQLite", "PostgreSQL", ".."]
+doc-valid-idents = ["OpenAPI", "UUIDv7", "SwiftUI", "SQLite", "PostgreSQL", "SigV4", "MinIO", "WebPKI", ".."]

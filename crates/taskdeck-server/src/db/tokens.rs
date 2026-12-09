@@ -109,13 +109,7 @@ pub struct Actor {
 }
 
 fn hash(secret: &str) -> String {
-    use std::fmt::Write as _;
-    Sha256::digest(secret.as_bytes())
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            write!(hex, "{byte:02x}").expect("writing to a String never fails");
-            hex
-        })
+    crate::hex::encode(&Sha256::digest(secret.as_bytes()))
 }
 
 fn new_secret() -> String {

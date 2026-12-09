@@ -1,10 +1,12 @@
 //! `taskdeck-server`: run the API, manage tokens, or print the OpenAPI document.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use taskdeck_server::backup::{self, BackupConfig, Backups};
 use taskdeck_server::db::Db;
 use taskdeck_server::db::tokens::{self, TokenKind};
 use taskdeck_server::http::{self, AppState};
@@ -34,8 +36,29 @@ enum Command {
         #[command(subcommand)]
         action: TokenAction,
     },
+    /// Back up or restore the database (needs `TASKDECK_BACKUP_*`).
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
     /// Print the OpenAPI document (YAML).
     Openapi,
+}
+
+#[derive(Subcommand)]
+enum BackupAction {
+    /// Take a snapshot now, whether or not anything changed.
+    Now,
+    /// List the snapshots in the bucket, oldest first.
+    List,
+    /// Replace the database with a snapshot. Stop the server first.
+    Restore {
+        /// The snapshot's key. Defaults to the newest.
+        key: Option<String>,
+        /// Replace an existing database.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -79,21 +102,94 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     let command = cli.command.unwrap_or(Command::Serve { addr: None });
-    if let Command::Openapi = command {
-        print!("{}", openapi::yaml());
-        return Ok(());
-    }
-
-    let db = Db::open(&cli.db).map_err(|e| format!("opening {}: {e}", cli.db.display()))?;
+    let backup_config = BackupConfig::from_env().map_err(|e| e.to_string())?;
     match command {
+        Command::Openapi => {
+            print!("{}", openapi::yaml());
+            Ok(())
+        }
+        Command::Backup { action } => {
+            let config = backup_config.ok_or(
+                "backups are off: set TASKDECK_BACKUP_BUCKET and the other TASKDECK_BACKUP_* variables",
+            )?;
+            manage_backups(&cli.db, &config, action)
+        }
         Command::Serve { addr } => {
             let port = std::env::var("PORT").ok();
             let addr = config::listen_addr(addr, port.as_deref())?;
-            serve(db, addr).map_err(|e| e.to_string())
+            let backups = match &backup_config {
+                Some(config) => Some(prepare_backups(&cli.db, config).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let db = open(&cli.db)?;
+            serve(db, &cli.db, addr, backups).map_err(|e| e.to_string())
         }
-        Command::Token { action } => manage_tokens(&db, action).map_err(|e| e.to_string()),
-        Command::Openapi => unreachable!("handled above"),
+        Command::Token { action } => manage_tokens(&open(&cli.db)?, action).map_err(|e| e.to_string()),
     }
+}
+
+fn open(path: &Path) -> Result<Db, String> {
+    Db::open(path).map_err(|e| format!("opening {}: {e}", path.display()))
+}
+
+/// Connects to the backup bucket and, if the database file is missing,
+/// restores the newest snapshot so a lost volume comes back on its own.
+///
+/// A missing database with an unreachable bucket is an error: starting empty
+/// would hide the data that is still in the bucket.
+fn prepare_backups(
+    db_path: &Path,
+    config: &BackupConfig,
+) -> Result<(Backups, std::time::Duration), backup::BackupError> {
+    let backups = Backups::new(config)?;
+    if !db_path.exists() {
+        if let Some(snapshot) = backups.latest()? {
+            tracing::warn!(key = %snapshot.key, "no database found; restoring the newest backup");
+            backups.restore(&snapshot, db_path)?;
+        } else {
+            tracing::info!("no database and no backups yet; starting fresh");
+        }
+    }
+    Ok((backups, config.interval))
+}
+
+fn manage_backups(db_path: &Path, config: &BackupConfig, action: BackupAction) -> Result<(), String> {
+    let backups = Backups::new(config).map_err(|e| e.to_string())?;
+    match action {
+        BackupAction::Now => {
+            let snapshot = backups
+                .take(&open(db_path)?, db_path)
+                .map_err(|e| e.to_string())?;
+            println!("{}", snapshot.key);
+        }
+        BackupAction::List => {
+            for snapshot in backups.snapshots().map_err(|e| e.to_string())? {
+                println!("{}", snapshot.key);
+            }
+        }
+        BackupAction::Restore { key, force } => {
+            if db_path.exists() && !force {
+                return Err(format!(
+                    "{} exists; pass --force to replace it (stop the server first)",
+                    db_path.display()
+                ));
+            }
+            let snapshots = backups.snapshots().map_err(|e| e.to_string())?;
+            let snapshot = match key {
+                Some(key) => snapshots
+                    .into_iter()
+                    .find(|s| s.key == key)
+                    .ok_or_else(|| format!("no snapshot `{key}`"))?,
+                None => snapshots
+                    .into_iter()
+                    .next_back()
+                    .ok_or("the bucket has no snapshots")?,
+            };
+            backups.restore(&snapshot, db_path).map_err(|e| e.to_string())?;
+            eprintln!("Restored {} (revision {}).", snapshot.key, snapshot.rev);
+        }
+    }
+    Ok(())
 }
 
 fn manage_tokens(db: &Db, action: TokenAction) -> taskdeck_server::error::AppResult<()> {
@@ -129,18 +225,35 @@ fn manage_tokens(db: &Db, action: TokenAction) -> taskdeck_server::error::AppRes
     })
 }
 
-/// Serves the API on a single-threaded runtime until SIGINT or SIGTERM.
+/// Serves the API on a single-threaded runtime until SIGINT or SIGTERM,
+/// backing up in the background if `backups` is set.
 ///
 /// One thread is all one person's traffic needs, and every extra worker
-/// thread would cost memory.
-fn serve(db: Db, addr: SocketAddr) -> std::io::Result<()> {
+/// thread would cost memory. Backups borrow a blocking thread only while one
+/// runs.
+fn serve(
+    db: Db,
+    db_path: &Path,
+    addr: SocketAddr,
+    backups: Option<(Backups, std::time::Duration)>,
+) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
+        .enable_time()
         .build()?;
     runtime.block_on(async {
+        let state = AppState::new(db);
+        if let Some((backups, interval)) = backups {
+            tokio::spawn(backup::run(
+                Arc::new(backups),
+                Arc::clone(&state.db),
+                db_path.to_owned(),
+                interval,
+            ));
+        }
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(%addr, version = env!("CARGO_PKG_VERSION"), "taskdeck-server listening");
-        axum::serve(listener, http::router(AppState::new(db)))
+        axum::serve(listener, http::router(state))
             .with_graceful_shutdown(shutdown_signal())
             .await?;
         tracing::info!("shut down cleanly");

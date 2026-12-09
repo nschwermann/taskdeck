@@ -34,6 +34,9 @@ use crate::error::AppResult;
 /// how many have run.
 const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_init.sql")];
 
+/// The schema version this build migrates databases to.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
 /// The name new databases give their first list.
 pub const DEFAULT_LIST_NAME: &str = "Inbox";
 
@@ -127,11 +130,18 @@ impl Db {
         Ok(value)
     }
 
-    /// Writes a consistent copy of the database to `path` (`VACUUM INTO`).
-    pub fn snapshot_to(&self, path: &Path) -> AppResult<()> {
-        let path = path.to_string_lossy();
-        self.lock().execute("VACUUM INTO ?1", [path.as_ref()])?;
-        Ok(())
+    /// The change counter: bumped once by every committed write.
+    pub fn revision(&self) -> AppResult<i64> {
+        self.read(|conn| Ok(conn.query_row("SELECT value FROM change_counter", [], |row| row.get(0))?))
+    }
+
+    /// Writes a consistent copy of the database to `path` (`VACUUM INTO`) and
+    /// returns the revision it captured. `path` must not exist.
+    pub fn snapshot_to(&self, path: &Path) -> AppResult<i64> {
+        let conn = self.lock();
+        let rev = conn.query_row("SELECT value FROM change_counter", [], |row| row.get(0))?;
+        conn.execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])?;
+        Ok(rev)
     }
 }
 

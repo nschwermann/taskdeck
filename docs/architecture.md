@@ -58,7 +58,20 @@ The server is meant to run on a metered host where RAM is the main cost, so thes
 | A `current_thread` Tokio runtime | One OS thread. Each extra worker would cost a stack and allocator arenas. |
 | Synchronous SQLite calls in handlers | A query on one person's data takes microseconds, and a blocking pool would add threads. |
 | A 1 MiB SQLite page cache, no mmap | Caps the biggest consumer of memory. |
-| A static musl binary on `scratch` | No OS processes, no shell, a 2.6 MB image. |
-| Backups in-process (milestone 2) | A sidecar such as Litestream would roughly double resident memory. |
+| A static musl binary on `busybox` | No runtime libraries or daemons; a 5.4 MB image. Busybox adds only `sh`, which hosts such as `railway ssh` need to run admin commands. |
+| Backups in-process | A sidecar such as Litestream would roughly double resident memory. |
+| Hand-written SigV4 over `ureq` + `rustls`/`ring` | An AWS SDK would pull in a second async stack. The client is built only when a backup runs. |
 
 Measured figures are in the [README](../README.md#memory).
+
+## Backups
+
+[`backup`](../crates/taskdeck-server/src/backup/mod.rs) keeps gzipped snapshots in any S3-compatible bucket (Cloudflare R2 in production):
+
+- **When:** a timer checks the change counter every `TASKDECK_BACKUP_INTERVAL_SECS` (an hour by default) and backs up only if it moved. On start it reads the newest snapshot's revision from its key, so restarts don't upload duplicates.
+- **How:** `VACUUM INTO` writes a consistent copy next to the database (the connection lock is held only for that). The copy is gzipped to a second temporary file while being hashed, then uploaded with a SigV4-signed `PUT` whose `x-amz-content-sha256` lets the store reject a corrupted upload. The work runs on a blocking thread that exits afterwards, so the single async thread keeps serving.
+- **Keys:** `<prefix><YYYYMMDDTHHMMSSZ>-r<revision>.db.gz`. They sort chronologically, and the revision tells a restarted server what it already has.
+- **Retention:** after each successful upload, all but the newest `TASKDECK_BACKUP_KEEP` snapshots are deleted. Pruning never runs without a new upload, so a quiet database keeps its history.
+- **Restore:** a snapshot is downloaded, decompressed and checked (`PRAGMA integrity_check`, and a schema version this build understands) before it replaces anything. `serve` restores the newest snapshot by itself when the database file is missing; if the bucket can't be reached then, it refuses to start rather than come up empty.
+
+Tests cover the signature against AWS's published examples and the whole round trip against an in-process fake bucket.
