@@ -1,0 +1,197 @@
+import Foundation
+import Observation
+
+/// The app's state: the local copy of the data, and every change to it.
+///
+/// Writes show at once and roll back, with ``banner`` set, if the server
+/// rejects them. ``sync()`` pulls everything changed since the last pull.
+@MainActor
+@Observable
+public final class TaskdeckStore {
+    /// The local copy of the server's data.
+    public private(set) var snapshot: Snapshot
+    /// True while a pull is running.
+    public private(set) var isSyncing = false
+    /// When the last pull finished.
+    public private(set) var lastSynced: Date?
+    /// An error for the person to see, cleared by the UI once shown.
+    public var banner: String?
+    /// True once the server has rejected the token; the UI should ask for a new one.
+    public private(set) var needsSignIn = false
+
+    private let remote: any TaskdeckRemote
+    private let persistence: any SnapshotPersistence
+    private let reminders: (any ReminderScheduling)?
+    /// Tasks with a write in flight; pulls leave them alone.
+    private var pending: Set<String> = []
+
+    public init(remote: any TaskdeckRemote, persistence: any SnapshotPersistence, reminders: (any ReminderScheduling)? = nil) {
+        self.remote = remote
+        self.persistence = persistence
+        self.reminders = reminders
+        self.snapshot = persistence.load() ?? Snapshot()
+    }
+
+    // MARK: Reading
+
+    /// The sections `view` shows today.
+    public func sections(for view: SmartView, showCompleted: Bool = false, now: Date = .now) -> [TaskSection] {
+        snapshot.sections(for: view, today: DueDate(now), showCompleted: showCompleted)
+    }
+
+    public func task(_ id: String) -> TaskItem? { snapshot.tasks[id] }
+    public func list(_ id: String) -> TaskList? { snapshot.lists[id] }
+    public func project(_ id: String?) -> Project? { id.flatMap { snapshot.projects[$0] } }
+    public func category(_ id: String?) -> Category? { id.flatMap { snapshot.categories[$0] } }
+
+    /// The list new tasks go to when none is chosen: the first one.
+    public var defaultList: TaskList? { snapshot.sortedLists.first }
+
+    // MARK: Syncing
+
+    /// Pulls every change since the last pull and saves the result.
+    public func sync() async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            let changes = try await remote.changes(since: snapshot.cursor)
+            snapshot.apply(changes, keeping: pending)
+            lastSynced = .now
+            needsSignIn = false
+            persist()
+        } catch {
+            report(error, quietly: true)
+        }
+    }
+
+    // MARK: Writing
+
+    /// Adds a task. Returns it once the server has it, or `nil` on failure.
+    @discardableResult
+    public func add(_ draft: TaskDraft) async -> TaskItem? {
+        var draft = draft
+        draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !draft.title.isEmpty else { return nil }
+        if draft.listID == nil && draft.parentID == nil { draft.listID = defaultList?.id }
+        do {
+            let task = try await remote.createTask(draft)
+            snapshot.tasks[task.id] = task
+            persist()
+            return task
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    /// Adds a task from a quick-add line, resolving `#proj/` and `#cat/` slugs.
+    /// Unknown slugs become free tags so nothing typed is lost.
+    @discardableResult
+    public func quickAdd(_ text: String, listID: String?, now: Date = .now) async -> TaskItem? {
+        let parsed = QuickAdd(text, today: DueDate(now))
+        var draft = TaskDraft(title: parsed.title, listID: listID)
+        draft.dueDate = parsed.dueDate
+        draft.dueTime = parsed.dueTime
+        draft.priority = parsed.priority ?? 0
+        draft.tags = parsed.tags
+        if let slug = parsed.projectSlug {
+            if let project = snapshot.projects.values.first(where: { $0.slug == slug }) { draft.projectID = project.id }
+            else { draft.tags.append(slug) }
+        }
+        if let slug = parsed.categorySlug {
+            if let category = snapshot.categories.values.first(where: { $0.slug == slug }) { draft.categoryID = category.id }
+            else { draft.tags.append(slug) }
+        }
+        return await add(draft)
+    }
+
+    /// Marks a task done or open.
+    public func setDone(_ id: String, _ done: Bool) async {
+        guard var edited = snapshot.tasks[id], edited.isDone != done else { return }
+        edited.isDone = done
+        edited.completedAt = done ? .now : nil
+        await save(edited)
+    }
+
+    /// Saves an edited copy of a task, sending only what changed.
+    public func save(_ edited: TaskItem) async {
+        guard let original = snapshot.tasks[edited.id] else { return }
+        let edit = TaskEdit(from: original, to: edited)
+        guard !edit.isEmpty else { return }
+        snapshot.tasks[edited.id] = edited
+        pending.insert(edited.id)
+        defer { pending.remove(edited.id) }
+        do {
+            var latest = original
+            if let listID = edit.listID { latest = try await remote.moveTask(id: edited.id, toList: listID) }
+            if !edit.patch.isEmpty { latest = try await remote.updateTask(id: edited.id, TaskEditPayload(edit: edit)) }
+            if let done = edit.isDone {
+                latest = try await done ? remote.completeTask(id: edited.id) : remote.reopenTask(id: edited.id)
+            }
+            snapshot.tasks[edited.id] = latest
+            persist()
+        } catch {
+            // Roll back to what the server last confirmed, then pull in case it
+            // took part of the change.
+            snapshot.tasks[edited.id] = original
+            report(error)
+            pending.remove(edited.id)
+            await sync()
+        }
+    }
+
+    /// Deletes a task (and, on the server, its subtasks).
+    public func delete(_ id: String) async {
+        guard let original = snapshot.tasks[id] else { return }
+        let children = snapshot.tasks.values.filter { $0.parentID == id }
+        snapshot.tasks[id] = nil
+        for child in children { snapshot.tasks[child.id] = nil }
+        do {
+            try await remote.deleteTask(id: id)
+            persist()
+        } catch {
+            snapshot.tasks[id] = original
+            for child in children { snapshot.tasks[child.id] = child }
+            report(error)
+        }
+    }
+
+    /// Creates a list at the end.
+    @discardableResult
+    public func addList(named name: String) async -> TaskList? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        do {
+            let list = try await remote.createList(name: name)
+            snapshot.lists[list.id] = list
+            persist()
+            return list
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    /// Forgets the local copy, as on signing out.
+    public func eraseLocalCopy() {
+        snapshot = Snapshot()
+        try? persistence.erase()
+        Task { await reminders?.reschedule([]) }
+    }
+
+    // MARK: Helpers
+
+    private func persist() {
+        try? persistence.save(snapshot)
+        let tasks = Array(snapshot.tasks.values)
+        if let reminders { Task { await reminders.reschedule(tasks) } }
+    }
+
+    private func report(_ error: any Error, quietly: Bool = false) {
+        if case RemoteError.unauthorized = error { needsSignIn = true }
+        // A failed background pull while offline isn't worth a banner.
+        if quietly, (error as? URLError) != nil { return }
+        banner = error.localizedDescription
+    }
+}

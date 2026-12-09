@@ -1,0 +1,51 @@
+import Foundation
+import Testing
+@testable import TaskdeckKit
+
+/// Runs the generated client against a real server. Opt in by pointing it at
+/// a throwaway one (see `apple/README.md`):
+///
+///     TASKDECK_TEST_URL=http://127.0.0.1:8787 TASKDECK_TEST_TOKEN=… swift test
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["TASKDECK_TEST_URL"] != nil))
+struct APIRemoteTests {
+    let remote: APIRemote = {
+        let env = ProcessInfo.processInfo.environment
+        return APIRemote(serverURL: URL(string: env["TASKDECK_TEST_URL"]!)!, token: env["TASKDECK_TEST_TOKEN"] ?? "")
+    }()
+
+    @Test func roundTripsATask() async throws {
+        let start = try await remote.changes(since: 0)
+        var draft = TaskDraft(title: "Integration \(UUID().uuidString.prefix(6))")
+        draft.dueDate = DueDate("2026-12-24")
+        draft.dueTime = DueTime("09:30")
+        draft.remindAt = Date(timeIntervalSince1970: 1_798_000_000.25)
+        draft.priority = 2
+        draft.tags = ["test"]
+        let created = try await remote.createTask(draft)
+        #expect(created.dueDate == draft.dueDate && created.dueTime == draft.dueTime)
+        #expect(abs(created.remindAt!.timeIntervalSince(draft.remindAt!)) < 0.01)
+
+        // Clearing sends an explicit null.
+        var edited = created
+        edited.dueDate = nil
+        edited.dueTime = nil
+        edited.title = "Renamed"
+        let updated = try await remote.updateTask(id: created.id, TaskEditPayload(edit: TaskEdit(from: created, to: edited)))
+        #expect(updated.dueDate == nil && updated.dueTime == nil && updated.title == "Renamed")
+
+        #expect(try await remote.completeTask(id: created.id).isDone)
+        #expect(try await !remote.reopenTask(id: created.id).isDone)
+
+        let changes = try await remote.changes(since: start.cursor)
+        #expect(changes.tasks.contains { $0.id == created.id })
+        try await remote.deleteTask(id: created.id)
+        let afterDelete = try await remote.changes(since: changes.cursor)
+        #expect(afterDelete.deleted.contains(created.id))
+    }
+
+    @Test func rejectsABadToken() async {
+        let env = ProcessInfo.processInfo.environment
+        let bad = APIRemote(serverURL: URL(string: env["TASKDECK_TEST_URL"]!)!, token: "nope")
+        await #expect(throws: RemoteError.unauthorized) { try await bad.changes(since: 0) }
+    }
+}

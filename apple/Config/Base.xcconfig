@@ -1,0 +1,11 @@
+// Build settings shared by both apps.
+//
+// Personal values (your team and a bundle id prefix you own) go in
+// Local.xcconfig, which is gitignored. Copy Local.example.xcconfig to start.
+// Without it the Mac app builds signed to run locally, and the iOS app
+// can't be installed on a device.
+
+BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

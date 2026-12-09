@@ -11,7 +11,9 @@ crates/taskdeck-server    Adapters: SQLite storage (db/) and HTTP (http/).
         │ generates
 api/openapi.yaml          The contract.
         │ generates
-apple/TaskdeckKit         Swift client, sync engine, local store (milestone 3).
+apple/TaskdeckKit         Swift client, sync engine, local store.
+        ▲
+apple/Taskdeck            SwiftUI apps (macOS, iOS).
 ```
 
 - **`taskdeck-core`** defines what a valid task *is*. Slugs, colours, dates and timestamps are newtypes that can only be built through validation, so the rest of the code never sees a malformed value. The wire types (`api.rs`) are built from them, so a request with a bad date fails while it is being deserialized, before any handler runs.
@@ -75,3 +77,27 @@ Measured figures are in the [README](../README.md#memory).
 - **Restore:** a snapshot is downloaded, decompressed and checked (`PRAGMA integrity_check`, and a schema version this build understands) before it replaces anything. `serve` restores the newest snapshot by itself when the database file is missing; if the bucket can't be reached then, it refuses to start rather than come up empty.
 
 Tests cover the signature against AWS's published examples and the whole round trip against an in-process fake bucket.
+
+## Apple clients
+
+`apple/TaskdeckKit` is a Swift package with two targets:
+
+- **`TaskdeckAPI`** holds the client that [swift-openapi-generator](https://github.com/apple/swift-openapi-generator) generates at build time from `openapi.yaml`, which is a symlink to `api/openapi.yaml`. A change to the server's contract is a compile error in the Kit, not a runtime surprise.
+- **`TaskdeckKit`** holds the app's own model (`TaskItem`, `DueDate`, …), which never exposes generated types. `APIRemote` maps between the two behind the `TaskdeckRemote` protocol, so the store and its tests run against an in-memory fake.
+
+The pieces:
+
+| | |
+| --- | --- |
+| `Snapshot` | The full local copy plus the sync cursor. `apply(_:keeping:)` merges a pull, leaving alone tasks that have a write in flight. Persisted as one JSON file per server in Application Support. |
+| `Snapshot.sections(for:today:)` | The smart views as pure functions of the snapshot and today's date, so they're tested without a UI. |
+| `TaskdeckStore` | `@Observable`, main-actor app state. Editors change a copy of a task; `save(_:)` diffs it against the original (`TaskEdit`) and sends only what changed, using `/move`, `/complete` or `/reopen` where those apply. A rejected write rolls back and sets `banner`. |
+| `NotificationReminders` | Plans the soonest 60 future reminders (iOS allows 64 pending) and reconciles them with what's scheduled. Identifiers include the time, so moving a reminder replaces it. |
+| `CredentialStore` | The server URL in user defaults, the token in the data protection keychain, falling back to the login keychain for builds signed to run locally. |
+
+Two details of the generator shape the contract:
+
+- It skips `oneOf` schemas that include `null`, silently dropping the property. utoipa writes `Option<T>` that way when `T` is a named schema, so nullable fields of named types are described inline as `type: [string, "null"]` with a format, and a test keeps `oneOf`-with-null out of the document.
+- Generated structs encode `nil` by leaving the key out, so they can't send the `null` that clears a field in `PATCH /v1/tasks/{id}`. The generator's type override replaces `TaskPatch` with the hand-written `TaskPatchBody`, whose `PatchField` sends `null` for `.clear`.
+
+The apps are generated from `apple/project.yml` with XcodeGen, so no `.pbxproj` is checked in. Personal signing settings go in the gitignored `apple/Config/Local.xcconfig`. The Mac app isn't sandboxed because Launch agent runs the `herdr` CLI.

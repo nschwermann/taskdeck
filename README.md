@@ -2,7 +2,7 @@
 
 A self-hosted task system for one person and their coding agents. A tiny Rust server keeps the tasks. Native apps (macOS now, iOS next) let you work with them, and a CLI lets agents read and write them under their own identity. One click hands a task to a Claude agent in [Herdr](https://herdr.dev).
 
-> **Status:** early. The server (milestone 1) is done and deployed with off-site backups; the CLI, the Mac app and the iOS app are in progress. See [the roadmap](#roadmap).
+> **Status:** early. The server is deployed with off-site backups. The CLI and agent skill work, and the first Mac and iOS apps sync, edit and fire reminders. Launch agent and polish come next. See [the roadmap](#roadmap).
 
 ## Why
 
@@ -33,7 +33,11 @@ flowchart LR
 | --- | --- | --- |
 | `taskdeck-core` | [`crates/taskdeck-core`](crates/taskdeck-core) | Domain types and rules with no I/O: validated slugs, dates and colours, sibling ordering, and the API's wire types. |
 | `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus token management and off-site backups. |
+| `taskdeck-cli` | [`crates/taskdeck-cli`](crates/taskdeck-cli) | The `taskdeck` command, for people and agents. |
 | OpenAPI contract | [`api/openapi.yaml`](api/openapi.yaml) | Generated from the server's code. A test fails if it drifts. |
+| TaskdeckKit | [`apple/TaskdeckKit`](apple/TaskdeckKit) | Swift package: the client generated from the contract at build time, the sync engine, the local store and app state. |
+| Apps | [`apple/Taskdeck`](apple/Taskdeck) | SwiftUI apps for macOS (with a menu bar extra) and iOS, sharing most of their views. |
+| Agent skill | [`skills/taskdeck`](skills/taskdeck) | Teaches a coding agent to manage your to-dos with the CLI. |
 
 More detail is in [docs/architecture.md](docs/architecture.md).
 
@@ -113,6 +117,66 @@ taskdeck-server token revoke mac
 
 Each token's name is recorded as the actor on everything it does, so a task's history shows whether you or an agent made a change. Only a SHA-256 hash of each secret is stored.
 
+## The `taskdeck` CLI
+
+`taskdeck` reads and writes tasks from a terminal. It is built for people and for coding agents, and every command takes `--json`, which prints the API's own objects.
+
+```sh
+cargo install --path crates/taskdeck-cli --locked     # or --root ~/.local
+```
+
+**Configure** the server and a token. Tokens are never read from files.
+
+- The URL comes from `TASKDECK_URL`, or from `url = "https://tasks.example.com"` in `~/.config/taskdeck/config.toml` (or under `$XDG_CONFIG_HOME`).
+- The token comes from `TASKDECK_TOKEN`, or on macOS from the login Keychain (service `taskdeck`, account `cli`). To store one without putting it on a command line:
+
+  ```sh
+  read -rs T && printf 'add-generic-password -U -s taskdeck -a cli -w %s\n' "$T" | security -i; unset T
+  ```
+
+Create the token on the server with `taskdeck-server token create <name> --kind agent`, or `--kind device` for a person.
+
+```sh
+taskdeck ls                                  # open tasks, grouped by list
+taskdeck ls --due today                      # due today or overdue; also overdue, upcoming, tomorrow, YYYY-MM-DD
+taskdeck add "Renew passport" --due 2026-12-24 --time 09:30 -p 2 --project home -t errand
+taskdeck add "Call the bank" --remind "2026-12-09 08:00" --notes "About the wire fee"
+taskdeck show 7c2e91ab                       # short id: the last 8 characters of the id
+taskdeck edit 7c2e91ab --due tomorrow --add-tag waiting   # --no-due, --no-remind, … clear a field
+taskdeck done 7c2e91ab                       # also reopen, rm
+taskdeck lists | projects | categories
+```
+
+Short ids are the *end* of the id, because a UUIDv7 starts with its timestamp. Any unambiguous start or end of 4 or more characters works.
+
+### Agent skill
+
+[`skills/taskdeck/SKILL.md`](skills/taskdeck/SKILL.md) teaches a coding agent to manage your to-dos with the CLI. Install it for Claude Code with:
+
+```sh
+ln -s "$PWD/skills/taskdeck" ~/.claude/skills/taskdeck
+```
+
+## The apps
+
+Native SwiftUI apps for macOS 15+ and iOS 18+, built on [TaskdeckKit](apple/TaskdeckKit). They keep a full local copy, so they open instantly, then pull `GET /v1/changes` on launch, when they come to the front, and every minute while they're there. Edits show at once and roll back with a banner if the server refuses them.
+
+- **Views:** Today (overdue and due today), Upcoming (by day), each list in its own order with subtasks under their parents, and one view per project and category.
+- **Quick add:** type `Pay rent @fri @09:30 !2 #proj/home #bills` and the date, time, priority, project and tag are filled in.
+- **Reminders** are local notifications, rescheduled on each device after every sync, so they fire with the app closed.
+- **macOS:** keyboard first (⌘N new task, Space to complete, ⌫ to delete, ⌘R to sync), an inspector for the selected task, and a menu bar extra with quick add and today's tasks.
+
+Build them with [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`):
+
+```sh
+cd apple
+cp Config/Local.example.xcconfig Config/Local.xcconfig   # your team and bundle id prefix
+make install-mac                                         # Release build into /Applications
+make install-ios DEVICE="My iPhone"                      # needs a team; see `xcrun devicectl list devices`
+```
+
+Without a team the Mac app is signed to run locally and keeps its token in the login keychain. Sign in with your server's address and a `--kind device` token. More in [apple/README.md](apple/README.md).
+
 ## The API at a glance
 
 All endpoints except `/healthz` need `Authorization: Bearer <token>`. Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details. The full contract is [api/openapi.yaml](api/openapi.yaml).
@@ -145,16 +209,17 @@ cargo test --workspace                                  # unit and API tests
 cargo clippy --workspace --all-targets -- -D warnings  # lints (pedantic)
 cargo fmt --all
 cargo run -p taskdeck-server -- openapi > api/openapi.yaml  # after changing the API
+make -C apple test                                      # TaskdeckKit (Swift)
 ```
 
 ## Roadmap
 
 1. ✅ **Server core:** schema, CRUD, sync feed, tokens, OpenAPI, tests, container.
-2. **CLI and agent skill:** `taskdeck` for the terminal and for agents. ✅ Backups to S3-compatible storage and the Railway deploy are done.
-3. **TaskdeckKit and the Mac app:** a generated Swift client, a sync engine with a local store, and the main window.
+2. ✅ **CLI, agent skill and deploy:** `taskdeck` for the terminal and for agents, backups to S3-compatible storage, and the Railway deploy.
+3. ✅ **TaskdeckKit and the Mac app:** the generated Swift client, the sync engine and local store, and the main window.
 4. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
-5. **Menu bar, settings and reminders** on macOS.
-6. **iOS app.**
+5. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
+6. **iOS app.** A first version shares the Mac app's views; background refresh and widgets are next.
 
 ## License
 

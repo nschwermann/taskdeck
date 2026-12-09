@@ -31,6 +31,7 @@ pub struct List {
     /// When the list last changed.
     pub updated_at: Timestamp,
     /// When the list was deleted. Only `GET /v1/changes` returns deleted rows.
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub deleted_at: Option<Timestamp>,
     /// The change counter value of the list's last write (see `GET /v1/changes`).
     pub rev: i64,
@@ -90,10 +91,13 @@ pub struct Task {
     /// Whether the task is open or done.
     pub status: TaskStatus,
     /// The day the task is due.
+    #[schema(value_type = Option<String>, format = Date)]
     pub due_date: Option<DueDate>,
     /// The local time of day it is due. Only set together with `due_date`.
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     pub due_time: Option<DueTime>,
     /// When to remind the person, as an instant.
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Timestamp>,
     /// 0 (none) to 3 (high).
     pub priority: u8,
@@ -106,6 +110,7 @@ pub struct Task {
     /// Sort key among the task's siblings; lower comes first. Assigned by the server.
     pub position: i64,
     /// When the task was completed, while it is done.
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub completed_at: Option<Timestamp>,
     /// The name of the token that created the task, such as `mac` or `claude`.
     pub created_by: String,
@@ -116,6 +121,7 @@ pub struct Task {
     /// When the task last changed.
     pub updated_at: Timestamp,
     /// When the task was deleted. Only `GET /v1/changes` returns deleted rows.
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub deleted_at: Option<Timestamp>,
     /// The change counter value of the task's last write.
     pub rev: i64,
@@ -140,12 +146,15 @@ pub struct NewTask {
     pub notes: Option<String>,
     /// The day the task is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = Date)]
     pub due_date: Option<DueDate>,
     /// The local time of day it is due. Requires `due_date`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     pub due_time: Option<DueTime>,
     /// When to remind the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Timestamp>,
     /// 0 (none, the default) to 3 (high).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,7 +190,7 @@ pub struct TaskPatch {
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schema(value_type = Option<DueDate>)]
+    #[schema(value_type = Option<String>, format = Date)]
     pub due_date: Option<Option<DueDate>>,
     /// A new due time, or `null` to clear it.
     #[serde(
@@ -189,7 +198,7 @@ pub struct TaskPatch {
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schema(value_type = Option<DueTime>)]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     pub due_time: Option<Option<DueTime>>,
     /// A new reminder, or `null` to clear it.
     #[serde(
@@ -197,7 +206,7 @@ pub struct TaskPatch {
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schema(value_type = Option<Timestamp>)]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub remind_at: Option<Option<Timestamp>>,
     /// A new priority, 0 to 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,6 +303,7 @@ pub struct Project {
     /// When the project last changed.
     pub updated_at: Timestamp,
     /// When the project was deleted. Only `GET /v1/changes` returns deleted rows.
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub deleted_at: Option<Timestamp>,
     /// The change counter value of the project's last write.
     pub rev: i64,
@@ -309,6 +319,7 @@ pub struct NewProject {
     pub name: Option<String>,
     /// The project's colour. Defaults to gray.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub color: Option<Color>,
 }
 
@@ -317,12 +328,14 @@ pub struct NewProject {
 pub struct ProjectPatch {
     /// A new slug.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub slug: Option<Slug>,
     /// A new display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A new colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub color: Option<Color>,
     /// Archive or unarchive the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,6 +358,7 @@ pub struct Category {
     /// When the category last changed.
     pub updated_at: Timestamp,
     /// When the category was deleted. Only `GET /v1/changes` returns deleted rows.
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub deleted_at: Option<Timestamp>,
     /// The change counter value of the category's last write.
     pub rev: i64,
@@ -360,6 +374,7 @@ pub struct NewCategory {
     pub name: Option<String>,
     /// The category's colour. Defaults to gray.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub color: Option<Color>,
 }
 
@@ -368,12 +383,14 @@ pub struct NewCategory {
 pub struct CategoryPatch {
     /// A new slug.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub slug: Option<Slug>,
     /// A new display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A new colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub color: Option<Color>,
 }
 

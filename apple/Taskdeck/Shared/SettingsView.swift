@@ -1,0 +1,72 @@
+import SwiftUI
+import TaskdeckKit
+import UserNotifications
+
+/// The server, sync status, notifications and signing out.
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var notifications: UNAuthorizationStatus = .notDetermined
+    @State private var confirmSignOut = false
+
+    var body: some View {
+        Form {
+            if let url = model.serverURL, let store = model.store {
+                Section("Server") {
+                    LabeledContent("Address", value: url.host() ?? url.absoluteString)
+                    LabeledContent("Last synced") {
+                        if let date = store.lastSynced {
+                            Text(date, style: .relative) + Text(" ago")
+                        } else {
+                            Text("Not yet")
+                        }
+                    }
+                    Button("Sync Now") { Task { await model.syncNow() } }
+                        .disabled(store.isSyncing)
+                }
+                Section {
+                    LabeledContent("Notifications", value: notificationText)
+                    if notifications == .notDetermined {
+                        Button("Allow Notifications") {
+                            Task {
+                                _ = await NotificationReminders.requestAuthorization()
+                                await refreshStatus()
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Reminders")
+                } footer: {
+                    Text("Reminders are scheduled on this device after each sync, so they fire even when the app is closed.")
+                }
+                Section {
+                    Button("Sign Out…", role: .destructive) { confirmSignOut = true }
+                } footer: {
+                    Text("Signing out removes the token and this device's copy of your tasks. Your tasks stay on the server.")
+                }
+            } else {
+                Text("Not signed in.")
+            }
+        }
+        .formStyle(.grouped)
+        .task { await refreshStatus() }
+        .confirmationDialog("Sign out of Taskdeck?", isPresented: $confirmSignOut) {
+            Button("Sign Out", role: .destructive) { model.signOut() }
+        }
+        #if os(macOS)
+        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true)
+        #endif
+    }
+
+    private var notificationText: String {
+        switch notifications {
+        case .authorized, .provisional, .ephemeral: "Allowed"
+        case .denied: "Off (turn on in System Settings)"
+        default: "Not asked yet"
+        }
+    }
+
+    private func refreshStatus() async {
+        notifications = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+}

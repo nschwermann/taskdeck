@@ -13,3 +13,8 @@ xcuserdata/
 *.db
 *.db-shm
 *.db-wal
+
+# Apple
+apple/Taskdeck.xcodeproj/
+apple/Config/Local.xcconfig
+.swiftpm/

@@ -1,0 +1,10 @@
+generate:
+  - types
+  - client
+accessModifier: public
+namingStrategy: idiomatic
+typeOverrides:
+  schemas:
+    # Generated structs drop `nil` fields, so they can't send the explicit
+    # `null` that clears a field. `TaskPatchBody` can.
+    TaskPatch: TaskPatchBody

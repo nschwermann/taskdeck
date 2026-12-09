@@ -4,7 +4,8 @@
 //! checked in. A test fails when the two differ, so the published contract
 //! can't drift from the code.
 
-use taskdeck_core::api::Problem;
+use taskdeck_core::DueDate;
+use taskdeck_core::api::{Problem, StatusFilter};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToResponse};
 
@@ -70,7 +71,7 @@ pub struct Unauthorized(#[allow(dead_code)] Problem);
         http::categories::update, http::categories::delete,
         http::changes::since,
     ),
-    components(responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized)),
+    components(schemas(Problem, StatusFilter, DueDate), responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized)),
     modifiers(&SecurityAddon),
     security(("bearer" = [])),
     tags(
@@ -122,4 +123,53 @@ pub fn yaml() -> String {
     ApiDoc::openapi()
         .to_yaml()
         .expect("the OpenAPI document always serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::ApiDoc;
+    use utoipa::OpenApi;
+
+    /// Collects every `$ref` in the document.
+    fn refs<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+        match value {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    match (key.as_str(), value) {
+                        ("$ref", Value::String(target)) => out.push(target),
+                        _ => refs(value, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| refs(item, out)),
+            _ => {}
+        }
+    }
+
+    /// utoipa only registers schemas it reaches through bodies, so a type used
+    /// only as a query parameter can leave a dangling `$ref`, which client
+    /// generators reject.
+    #[test]
+    fn every_reference_resolves() {
+        let document = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let mut found = Vec::new();
+        refs(&document, &mut found);
+        assert_ne!(found.len(), 0, "the document has references");
+        for target in found {
+            let pointer = target.strip_prefix('#').expect("only local references");
+            assert!(document.pointer(pointer).is_some(), "dangling reference {target}");
+        }
+    }
+
+    /// The Swift generator skips `oneOf` schemas that include `null`, silently
+    /// dropping the property, so nullable fields must use `type: [T, "null"]`.
+    #[test]
+    fn nullable_fields_avoid_one_of_null() {
+        assert!(
+            !super::yaml().contains("- type: 'null'"),
+            "found a oneOf with null"
+        );
+    }
 }
