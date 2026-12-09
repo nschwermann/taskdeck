@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/anumatech/taskdeck"
+repository = "https://github.com/nschwermann/taskdeck"
 
 [workspace.dependencies]
 taskdeck-core = { path = "crates/taskdeck-core" }
