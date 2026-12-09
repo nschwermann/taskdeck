@@ -14,7 +14,7 @@ struct TaskListView: View {
         let sections = store.sections(for: view, showCompleted: showCompleted)
         List(selection: $selection) {
             QuickAddField(text: $quickAdd, focused: $quickAddFocused, prompt: prompt) { text in
-                Task { await store.quickAdd(text, listID: targetList) }
+                Task { await store.quickAdd(text, listID: targetList, defaultDue: view.defaultDue(today: DueDate(.now))) }
             }
             ForEach(sections) { section in
                 Section {
@@ -63,7 +63,7 @@ struct TaskListView: View {
                 Toggle(isOn: $showCompleted) {
                     Label("Show Completed", systemImage: showCompleted ? "checkmark.circle.fill" : "checkmark.circle")
                 }
-                .disabled(view == .today || view == .upcoming)
+                .disabled(view.isByDate)
                 .help("Show completed tasks")
             }
         }
@@ -83,7 +83,7 @@ struct TaskListView: View {
 
     private var title: String {
         switch view {
-        case .today, .upcoming: view.title
+        case .today, .tomorrow, .week, .upcoming: view.title
         case .list(let id): store.list(id)?.name ?? "List"
         case .project(let id): store.project(id)?.name ?? "Project"
         case .category(let id): store.category(id)?.name ?? "Category"
@@ -92,7 +92,8 @@ struct TaskListView: View {
 
     private var prompt: String {
         switch view {
-        case .today: "Add a task due today… (@tomorrow, !2, #proj/x)"
+        case .today, .week: "Add a task due today… (@fri, !2, #proj/x)"
+        case .tomorrow: "Add a task due tomorrow… (@fri, !2, #proj/x)"
         default: "Add a task… (@fri, @09:30, !2, #proj/x, #tag)"
         }
     }
@@ -101,6 +102,8 @@ struct TaskListView: View {
     private var emptyState: some View {
         switch view {
         case .today: ContentUnavailableView("Nothing due", systemImage: "sun.max", description: Text("Tasks due today or overdue show here."))
+        case .tomorrow: ContentUnavailableView("Nothing due tomorrow", systemImage: "sunrise", description: Text("Tasks due tomorrow show here."))
+        case .week: ContentUnavailableView("A clear week", systemImage: "calendar.day.timeline.left", description: Text("Tasks due in the next seven days, and overdue ones, show here."))
         case .upcoming: ContentUnavailableView("Nothing upcoming", systemImage: "calendar", description: Text("Tasks with a future due date show here."))
         default: ContentUnavailableView("No open tasks", systemImage: "checkmark.circle")
         }

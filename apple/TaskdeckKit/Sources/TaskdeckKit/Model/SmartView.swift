@@ -4,6 +4,10 @@ import Foundation
 public enum SmartView: Hashable, Sendable, Codable {
     /// Open tasks due today or earlier.
     case today
+    /// Open tasks due tomorrow.
+    case tomorrow
+    /// Open tasks due in the seven days from today, by day, after any overdue ones.
+    case week
     /// Open tasks due after today.
     case upcoming
     /// One list, in its own order.
@@ -12,6 +16,24 @@ public enum SmartView: Hashable, Sendable, Codable {
     case project(String)
     /// One category's open tasks, across lists.
     case category(String)
+
+    /// True for the views that pick tasks by due date, across every list.
+    public var isByDate: Bool {
+        switch self {
+        case .today, .tomorrow, .week, .upcoming: true
+        case .list, .project, .category: false
+        }
+    }
+
+    /// The due date a task added in this view gets when it doesn't name one,
+    /// so it shows in the view it was added to.
+    public func defaultDue(today: DueDate, calendar: Calendar = .current) -> DueDate? {
+        switch self {
+        case .today, .week: today
+        case .tomorrow: today.adding(days: 1, calendar: calendar)
+        case .upcoming, .list, .project, .category: nil
+        }
+    }
 }
 
 /// A titled group of tasks in a view, such as "Overdue".
@@ -48,15 +70,17 @@ extension Snapshot {
                 TaskSection(id: "overdue", title: "Overdue", tasks: due.filter { $0.isOverdue(today: today) }),
                 TaskSection(id: "today", title: "Today", tasks: due.filter { $0.dueDate == today }),
             ]
+        case .tomorrow:
+            let tomorrow = today.adding(days: 1, calendar: calendar)
+            sections = [TaskSection(id: tomorrow.description, title: "", tasks: open.filter { $0.dueDate == tomorrow }.sorted(by: Self.byDue))]
+        case .week:
+            let end = today.adding(days: 7, calendar: calendar)
+            let overdue = open.filter { $0.isOverdue(today: today) }.sorted(by: Self.byDue)
+            let thisWeek = open.filter { $0.dueDate.map { $0 >= today && $0 < end } ?? false }
+            sections = [TaskSection(id: "overdue", title: "Overdue", tasks: overdue)]
+                + Self.byDay(thisWeek, today: today, calendar: calendar, locale: locale)
         case .upcoming:
-            let byDay = Dictionary(grouping: open.filter { $0.dueDate.map { $0 > today } ?? false }) { $0.dueDate! }
-            sections = byDay.keys.sorted().map { day in
-                TaskSection(
-                    id: day.description,
-                    title: Self.dayTitle(day, today: today, calendar: calendar, locale: locale),
-                    tasks: byDay[day]!.sorted(by: Self.byDue)
-                )
-            }
+            sections = Self.byDay(open.filter { $0.dueDate.map { $0 > today } ?? false }, today: today, calendar: calendar, locale: locale)
         case .list(let listID):
             sections = [TaskSection(id: "open", title: "", tasks: outline(open.filter { $0.listID == listID }))]
         case .project(let projectID):
@@ -75,12 +99,15 @@ extension Snapshot {
         tasks.values.count { !$0.isDone && ($0.dueDate.map { $0 <= today } ?? false) }
     }
 
-    /// How many open tasks `view` holds.
-    public func openCount(for view: SmartView) -> Int {
+    /// How many open tasks `view` holds on `today`.
+    public func openCount(for view: SmartView, today: DueDate, calendar: Calendar = .current) -> Int {
         tasks.values.count { task in
             guard !task.isDone else { return false }
             switch view {
-            case .today, .upcoming: return false
+            case .today: return task.dueDate.map { $0 <= today } ?? false
+            case .tomorrow: return task.dueDate == today.adding(days: 1, calendar: calendar)
+            case .week: return task.dueDate.map { $0 < today.adding(days: 7, calendar: calendar) } ?? false
+            case .upcoming: return task.dueDate.map { $0 > today } ?? false
             case .list(let id): return task.listID == id
             case .project(let id): return task.projectID == id
             case .category(let id): return task.categoryID == id
@@ -103,7 +130,7 @@ extension Snapshot {
         let done = tasks.values.filter(\.isDone)
         let matching: [TaskItem]
         switch view {
-        case .today, .upcoming: return nil
+        case .today, .tomorrow, .week, .upcoming: return nil
         case .list(let id): matching = done.filter { $0.listID == id }
         case .project(let id): matching = done.filter { $0.projectID == id }
         case .category(let id): matching = done.filter { $0.categoryID == id }
@@ -128,7 +155,20 @@ extension Snapshot {
         return a.dueDate == nil ? byPosition(a, b) : byDue(a, b)
     }
 
+    /// One section per day, soonest first, each titled for the day.
+    static func byDay(_ tasks: [TaskItem], today: DueDate, calendar: Calendar, locale: Locale) -> [TaskSection] {
+        let byDay = Dictionary(grouping: tasks) { $0.dueDate! }
+        return byDay.keys.sorted().map { day in
+            TaskSection(
+                id: day.description,
+                title: dayTitle(day, today: today, calendar: calendar, locale: locale),
+                tasks: byDay[day]!.sorted(by: byDue)
+            )
+        }
+    }
+
     static func dayTitle(_ day: DueDate, today: DueDate, calendar: Calendar, locale: Locale) -> String {
+        if day == today { return "Today" }
         if day == today.adding(days: 1, calendar: calendar) { return "Tomorrow" }
         var style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         style = day.year == today.year ? style.weekday(.wide).month(.abbreviated).day() : style.weekday(.abbreviated)

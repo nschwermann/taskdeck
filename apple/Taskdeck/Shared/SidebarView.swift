@@ -13,12 +13,14 @@ struct SidebarView: View {
     var body: some View {
         List(selection: $selection) {
             Section {
-                row(.today, title: "Today", count: store.snapshot.dueCount(today: DueDate(.now)))
+                ForEach([SmartView.today, .tomorrow, .week], id: \.self) { view in
+                    row(view, title: view.title, count: count(view))
+                }
                 row(.upcoming, title: "Upcoming", count: nil)
             }
             Section("Lists") {
                 ForEach(store.snapshot.sortedLists) { list in
-                    row(.list(list.id), title: list.name, count: store.snapshot.openCount(for: .list(list.id)))
+                    row(.list(list.id), title: list.name, count: count(.list(list.id)))
                 }
                 if addingList {
                     TextField("New list", text: $newListName)
@@ -37,14 +39,14 @@ struct SidebarView: View {
             if !store.snapshot.activeProjects.isEmpty {
                 Section("Projects") {
                     ForEach(store.snapshot.activeProjects) { project in
-                        row(.project(project.id), title: project.name, count: store.snapshot.openCount(for: .project(project.id)), tint: project.color.color)
+                        row(.project(project.id), title: project.name, count: count(.project(project.id)), tint: project.color.color)
                     }
                 }
             }
             if !store.snapshot.sortedCategories.isEmpty {
                 Section("Categories") {
                     ForEach(store.snapshot.sortedCategories) { category in
-                        row(.category(category.id), title: category.name, count: store.snapshot.openCount(for: .category(category.id)), tint: category.color.color)
+                        row(.category(category.id), title: category.name, count: count(.category(category.id)), tint: category.color.color)
                     }
                 }
             }
@@ -74,6 +76,10 @@ struct SidebarView: View {
             }
         }
         #endif
+    }
+
+    private func count(_ view: SmartView) -> Int {
+        store.snapshot.openCount(for: view, today: DueDate(.now))
     }
 
     private func row(_ view: SmartView, title: String, count: Int?, tint: Color? = nil) -> some View {

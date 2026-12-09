@@ -129,12 +129,13 @@ public final class TaskdeckStore {
     }
 
     /// Adds a task from a quick-add line, resolving `#proj/` and `#cat/` slugs.
-    /// Unknown slugs become free tags so nothing typed is lost.
+    /// Unknown slugs become free tags so nothing typed is lost. A line that
+    /// names no date gets `defaultDue`.
     @discardableResult
-    public func quickAdd(_ text: String, listID: String?, now: Date = .now) async -> TaskItem? {
+    public func quickAdd(_ text: String, listID: String?, defaultDue: DueDate? = nil, now: Date = .now) async -> TaskItem? {
         let parsed = QuickAdd(text, today: DueDate(now))
         var draft = TaskDraft(title: parsed.title, listID: listID)
-        draft.dueDate = parsed.dueDate
+        draft.dueDate = parsed.dueDate ?? defaultDue
         draft.dueTime = parsed.dueTime
         draft.priority = parsed.priority ?? 0
         draft.tags = parsed.tags

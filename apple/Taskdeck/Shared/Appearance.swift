@@ -26,6 +26,8 @@ extension SmartView {
     var title: String {
         switch self {
         case .today: "Today"
+        case .tomorrow: "Tomorrow"
+        case .week: "This Week"
         case .upcoming: "Upcoming"
         case .list, .project, .category: ""
         }
@@ -34,6 +36,8 @@ extension SmartView {
     var symbol: String {
         switch self {
         case .today: "star"
+        case .tomorrow: "sunrise"
+        case .week: "calendar.day.timeline.left"
         case .upcoming: "calendar"
         case .list: "list.bullet"
         case .project: "folder"

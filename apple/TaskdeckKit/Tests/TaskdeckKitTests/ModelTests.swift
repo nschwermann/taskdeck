@@ -77,6 +77,38 @@ import Testing
         #expect(sections[0].tasks.count == 2)
     }
 
+    @Test func tomorrowShowsOnlyTomorrow() {
+        let snap = snapshot([task("late", due: "2026-12-01"), task("now", due: "2026-12-08"), task("next", due: "2026-12-09"), task("after", due: "2026-12-10")])
+        let sections = snap.sections(for: .tomorrow, today: today, calendar: utc)
+        #expect(sections.flatMap(\.tasks).map(\.id) == ["next"])
+        #expect(snap.openCount(for: .tomorrow, today: today, calendar: utc) == 1)
+    }
+
+    @Test func weekIsOverdueThenSevenDaysByDay() {
+        let snap = snapshot([
+            task("late", due: "2026-12-01"),
+            task("now", due: "2026-12-08"),
+            task("next", due: "2026-12-09"),
+            task("sunday", due: "2026-12-14"),
+            task("too-far", due: "2026-12-15"),
+            task("undated"),
+            task("done-now", due: "2026-12-08", done: true),
+        ])
+        let sections = snap.sections(for: .week, today: today, calendar: utc, locale: Locale(identifier: "en_US"))
+        #expect(sections.map(\.id) == ["overdue", "2026-12-08", "2026-12-09", "2026-12-14"])
+        #expect(sections.map(\.title).prefix(3) == ["Overdue", "Today", "Tomorrow"])
+        #expect(sections[3].title.hasPrefix("Monday"))
+        #expect(snap.openCount(for: .week, today: today, calendar: utc) == 4)
+    }
+
+    @Test func addingInADateViewDefaultsTheDueDate() {
+        #expect(SmartView.today.defaultDue(today: today, calendar: utc) == today)
+        #expect(SmartView.week.defaultDue(today: today, calendar: utc) == today)
+        #expect(SmartView.tomorrow.defaultDue(today: today, calendar: utc) == day("2026-12-09"))
+        #expect(SmartView.list("inbox").defaultDue(today: today) == nil)
+        #expect(SmartView.upcoming.defaultDue(today: today) == nil)
+    }
+
     @Test func listOutlinesSubtasksUnderParents() {
         let snap = snapshot([
             task("second", position: 2),

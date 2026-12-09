@@ -55,6 +55,16 @@ import Testing
         #expect(second?.listID == "inbox")
     }
 
+    @Test func quickAddUsesTheDefaultDueOnlyWhenTheLineNamesNoDate() async {
+        let store = TaskdeckStore(remote: FakeRemote(), persistence: MemoryPersistence(snapshot([])), followUpSyncs: [])
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let tomorrow = DueDate(now).adding(days: 1)
+        let plain = await store.quickAdd("Water plants", listID: nil, defaultDue: tomorrow, now: now)
+        #expect(plain?.dueDate == tomorrow)
+        let dated = await store.quickAdd("Water plants @today", listID: nil, defaultDue: tomorrow, now: now)
+        #expect(dated?.dueDate == DueDate(now))
+    }
+
     @Test func completingCallsTheEndpointAndKeepsTheResult() async {
         let remote = FakeRemote(tasks: [task("a")])
         let store = TaskdeckStore(remote: remote, persistence: MemoryPersistence(snapshot([task("a")])))
