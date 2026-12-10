@@ -10,6 +10,8 @@ import UserNotifications
 final class AppModel {
     /// The data, once signed in.
     private(set) var store: TaskdeckStore?
+    /// The server's Google Calendar connection, once signed in.
+    private(set) var calendar: CalendarSettings?
     /// The server the app is signed in to.
     private(set) var serverURL: URL?
 
@@ -41,8 +43,10 @@ final class AppModel {
     func signOut() {
         syncLoop?.cancel()
         store?.eraseLocalCopy()
+        calendar?.cancelWaiting()
         credentials.clear()
         store = nil
+        calendar = nil
         serverURL = nil
     }
 
@@ -78,8 +82,10 @@ final class AppModel {
             Self.log.error("Keeping tasks in memory only; couldn't open the local copy: \(error)")
             persistence = MemoryPersistence()
         }
+        let remote = APIRemote(serverURL: credentials.serverURL, token: credentials.token)
+        calendar = CalendarSettings(remote: remote)
         store = TaskdeckStore(
-            remote: APIRemote(serverURL: credentials.serverURL, token: credentials.token),
+            remote: remote,
             persistence: persistence,
             reminders: NotificationReminders()
         )

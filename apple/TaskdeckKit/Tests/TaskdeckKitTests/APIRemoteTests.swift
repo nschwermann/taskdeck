@@ -55,6 +55,15 @@ struct APIRemoteTests {
         #expect(afterDelete.deleted.contains(created.id))
     }
 
+    /// The throwaway server has no Google client, so it says so.
+    @Test func readsTheCalendarConnection() async throws {
+        #expect(try await remote.calendarConnection() == CalendarConnection(isConnected: false))
+        await #expect { try await remote.calendarConnectURL() } throws: { error in
+            guard case RemoteError.problem(409, _, _) = error else { return false }
+            return true
+        }
+    }
+
     @Test func rejectsABadToken() async {
         let env = ProcessInfo.processInfo.environment
         let bad = APIRemote(serverURL: URL(string: env["TASKDECK_TEST_URL"]!)!, token: "nope")

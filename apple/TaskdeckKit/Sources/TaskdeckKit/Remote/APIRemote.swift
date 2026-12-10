@@ -4,7 +4,7 @@ import TaskdeckAPI
 
 /// ``TaskdeckRemote`` over HTTP, through the client generated from the OpenAPI spec.
 public struct APIRemote: TaskdeckRemote {
-    private let client: Client
+    let client: Client
 
     public init(serverURL: URL, token: String, session: URLSession = .shared) {
         client = .taskdeck(serverURL: serverURL, token: token, session: session)
@@ -137,7 +137,7 @@ public struct APIRemote: TaskdeckRemote {
         }
     }
 
-    private static func problem(_ problem: Components.Schemas.Problem) -> RemoteError {
+    static func problem(_ problem: Components.Schemas.Problem) -> RemoteError {
         .problem(status: Int(problem.status), title: problem.title, detail: problem.detail)
     }
 }

@@ -39,7 +39,7 @@ Create a device token on the server for each device, and paste it into the sign-
 taskdeck-server token create mac --kind device
 ```
 
-The token goes to the Keychain, never to a file. Settings shows the sync state and signs out, which also erases the device's local copy.
+The token goes to the Keychain, never to a file. Settings shows the sync state, connects Google Calendar, and signs out, which also erases the device's local copy.
 
 ## Testing against a real server
 

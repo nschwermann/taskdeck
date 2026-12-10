@@ -2,8 +2,35 @@ import SwiftUI
 import TaskdeckKit
 import UserNotifications
 
-/// The server, sync status, notifications and signing out.
+/// Settings: tabs on the Mac, one form on iPhone.
 struct SettingsView: View {
+    #if os(macOS)
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        TabView {
+            Tab("General", systemImage: "gear") { GeneralSettingsView() }
+            Tab("Calendar", systemImage: "calendar") {
+                Form {
+                    if let calendar = model.calendar {
+                        CalendarSettingsSections(settings: calendar)
+                    } else {
+                        Text("Not signed in.")
+                    }
+                }
+                .formStyle(.grouped)
+                .frame(width: 460, height: 440)
+                .task { await model.calendar?.load() }
+            }
+        }
+    }
+    #else
+    var body: some View { GeneralSettingsView() }
+    #endif
+}
+
+/// The server, sync status, notifications and signing out.
+private struct GeneralSettingsView: View {
     @Environment(AppModel.self) private var model
     #if os(macOS)
     @Environment(MacDictation.self) private var dictation
@@ -54,6 +81,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Reminders are scheduled on this device after each sync, so they fire even when the app is closed.")
                 }
+                #if os(iOS)
+                if let calendar = model.calendar { CalendarSettingsSections(settings: calendar) }
+                #endif
                 Section {
                     Button("Sign Out…", role: .destructive) { confirmSignOut = true }
                 } footer: {
@@ -65,6 +95,9 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .task { await refreshStatus() }
+        #if os(iOS)
+        .task { await model.calendar?.load() }
+        #endif
         .confirmationDialog("Sign out of Taskdeck?", isPresented: $confirmSignOut) {
             Button("Sign Out", role: .destructive) { model.signOut() }
         }
