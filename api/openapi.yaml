@@ -309,8 +309,9 @@ paths:
         Starts connecting Google Calendar: open the returned URL in a browser and
         approve. The server then reads the chosen calendars' events (the primary
         one at first) and writes time blocks to a calendar of its own named
-        "Taskdeck": protected blocks as busy, others as free. Connecting again
-        replaces the account.
+        "Taskdeck": protected blocks as busy, others as free. Only an account
+        allowed to sign in to the server can approve. Connecting again replaces
+        the account.
       operationId: connectCalendar
       responses:
         '200':
@@ -321,8 +322,6 @@ paths:
                 $ref: '#/components/schemas/ConnectUrl'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
   /v1/calendar/events:

@@ -1,8 +1,9 @@
 //! `/v1/calendar`: connecting Google Calendar, and reading its events.
 //!
-//! Connecting, disconnecting and choosing calendars take a device token: an
-//! agent can read events through the agenda, but not change whose calendar
-//! the server reads or writes.
+//! Any token can start connecting, because Google decides: the person signs in
+//! and approves there, and the callback takes only an allowed account.
+//! Disconnecting and choosing calendars have no such step, so they take a
+//! device token.
 
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ fn calendar(app: &AppState) -> AppResult<&Arc<GoogleCalendar>> {
 fn device_only(actor: &Actor) -> AppResult<()> {
     if actor.kind == TokenKind::Agent {
         return Err(AppError::Forbidden(
-            "only a device token can change the Google Calendar connection".into(),
+            "only a device token can disconnect Google Calendar or choose its calendars".into(),
         ));
     }
     Ok(())
@@ -49,15 +50,12 @@ pub async fn status(State(app): State<AppState>) -> AppResult<ApiJson<CalendarSt
 /// Starts connecting Google Calendar: open the returned URL in a browser and
 /// approve. The server then reads the chosen calendars' events (the primary
 /// one at first) and writes time blocks to a calendar of its own named
-/// "Taskdeck": protected blocks as busy, others as free. Connecting again
-/// replaces the account.
+/// "Taskdeck": protected blocks as busy, others as free. Only an account
+/// allowed to sign in to the server can approve. Connecting again replaces
+/// the account.
 #[utoipa::path(post, operation_id = "connectCalendar", path = "/v1/calendar/connect", tag = "calendar",
-    responses((status = 200, body = ConnectUrl), (status = 403, response = Forbidden), (status = 409, response = Conflict)))]
-pub async fn connect(
-    State(app): State<AppState>,
-    AuthedActor(actor): AuthedActor,
-) -> AppResult<ApiJson<ConnectUrl>> {
-    device_only(&actor)?;
+    responses((status = 200, body = ConnectUrl), (status = 409, response = Conflict)))]
+pub async fn connect(State(app): State<AppState>) -> AppResult<ApiJson<ConnectUrl>> {
     calendar(&app)?;
     let oauth = app
         .oauth

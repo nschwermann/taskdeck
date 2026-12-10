@@ -9,7 +9,7 @@ Please use GitHub's private vulnerability reporting ("Report a vulnerability" on
 ## The model
 
 - **Every API route needs a token**, except `GET /healthz` and, when OAuth is on, the sign-in endpoints (`/.well-known/oauth-*` and `/oauth/*`). Tokens are 256 random bits from the OS, shown once, and stored only as a SHA-256 hash. They can be revoked by name. The apps keep theirs in the Keychain (this device only); the CLI reads `TASKDECK_TOKEN` or the Keychain and refuses a token in its config file.
-- **Device and agent tokens have the same powers over tasks.** The kind records who made a change (every write is attributed in the task's history) and decides whether the curator tidies a new task. It is not a permission boundary for your data: an agent token can delete lists too. The one exception is the Google Calendar connection: only a device token can connect, disconnect or choose calendars, so an agent can't point the server at another account. Give agents their own tokens so their changes are visible and revocable, and don't hand a token to anything you wouldn't let edit your tasks.
+- **Device and agent tokens have the same powers over tasks.** The kind records who made a change (every write is attributed in the task's history) and decides whether the curator tidies a new task. It is not a permission boundary for your data: an agent token can delete lists too. The one exception is the Google Calendar connection: only a device token can disconnect it or choose calendars. Any token can start connecting, but a person has to sign in to Google with an allowed account to finish. Give agents their own tokens so their changes are visible and revocable, and don't hand a token to anything you wouldn't let edit your tasks.
 - **Transport is HTTPS.** The server expects to sit behind a TLS-terminating proxy (Railway's, or your own). The CLI, the apps and the backup client refuse plain `http://` except to localhost.
 - **Input is bounded:** request bodies to 128 KiB, titles to 500 characters, notes to 20,000, client event data to 4 KiB. All SQL is parameterised.
 - **Errors don't leak internals.** Database errors are logged and returned as a bare 500.
@@ -35,14 +35,14 @@ OAuth is off unless the Google variables are set. When it is on:
 
 ## Google Calendar
 
-Connecting Google Calendar (`taskdeck calendar connect`) uses the same Google OAuth client as sign-in, so it is off unless OAuth is on. The server asks Google for:
+Connecting Google Calendar (in the app's Settings, or with `taskdeck calendar connect`) uses the same Google OAuth client as sign-in, so it is off unless OAuth is on. The server asks Google for:
 
 - `calendar.calendarlist.readonly` and `calendar.events.readonly`, to read your calendar list and events. Events are fetched on demand, kept in memory for a minute, and never stored.
 - `calendar.app.created`, to create one calendar of its own ("Taskdeck") and write time blocks to it. It can't change or delete events on any other calendar.
 
 What it protects:
 
-- **Only an allowed account can connect.** The Google account must be in `TASKDECK_OAUTH_ALLOWED_EMAILS` and verified by Google, and only a device token can start the connection. The connect URL is signed with the startup key, expires after ten minutes and uses PKCE.
+- **Only an allowed account can connect.** The Google account must be in `TASKDECK_OAUTH_ALLOWED_EMAILS` and verified by Google, whichever token started the connection. The connect URL is signed with the startup key, expires after ten minutes and uses PKCE.
 - **The refresh token is stored in the database in plain text**, because the server needs it to act while you're away. On its own it is useless: using it also takes the OAuth client secret, which lives only in the server's environment. Backups contain it, which is one more reason to keep the bucket private. Disconnecting (`taskdeck calendar disconnect`) revokes it at Google and deletes it. You can also remove Taskdeck's access from your Google account's security settings at any time.
 - **Access tokens stay in memory** and never reach a log.
 - **What is written to Google** is each block's title (or its task's title), times and repeat rule. Nothing else about your tasks leaves the server.

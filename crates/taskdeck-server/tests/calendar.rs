@@ -275,7 +275,7 @@ async fn connecting_makes_the_taskdeck_calendar_and_reads_the_primary_one() {
 }
 
 #[tokio::test]
-async fn only_an_allowed_account_on_a_device_token_can_connect() {
+async fn only_an_allowed_account_can_connect_and_only_a_device_can_change_it() {
     let google = FakeGoogle::new();
     let app = app(&google);
     assert_eq!(connect_as(&app, "stranger").await, StatusCode::FORBIDDEN);
@@ -285,7 +285,22 @@ async fn only_an_allowed_account_on_a_device_token_can_connect() {
     let (status, _) = app
         .send_as(Some(&agent), Method::POST, "/v1/calendar/connect", None)
         .await;
+    assert_eq!(status, StatusCode::OK, "Google checks who approves");
+    let (status, _) = app
+        .send_as(Some(&agent), Method::DELETE, "/v1/calendar", None)
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let read = json!({ "calendar_ids": ["other"] });
+    let (status, _) = app
+        .send_as(Some(&agent), Method::PUT, "/v1/calendar/read", Some(read))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Starting a connection needs some token.
+    let (status, _) = app
+        .send_as(None, Method::POST, "/v1/calendar/connect", None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // A forged or stale state is refused.
     let (status, _) = app
