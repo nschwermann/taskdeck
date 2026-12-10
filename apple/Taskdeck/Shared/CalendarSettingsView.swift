@@ -40,6 +40,7 @@ struct CalendarSettingsSections: View {
                     Text("Shows your meetings to Taskdeck, and writes your time blocks to a calendar of their own named “Taskdeck”. It can't change your other calendars.")
                 }
             }
+                .leadingFooter()
         }
 
         if !readable.isEmpty {
@@ -64,6 +65,7 @@ struct CalendarSettingsSections: View {
                 Text("Show events from")
             } footer: {
                 Text("If people book time with you, set your booking page to check the “Taskdeck” calendar too, so they can't book over protected blocks.")
+                    .leadingFooter()
             }
         }
     }

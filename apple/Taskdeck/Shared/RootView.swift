@@ -6,10 +6,11 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let store = model.store {
+        if let store = model.store, let agenda = model.agenda {
             MainView()
                 .overlay(alignment: .bottom) { BannerView() }
                 .environment(store)
+                .environment(agenda)
         } else {
             SignInView()
         }

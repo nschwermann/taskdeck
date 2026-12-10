@@ -4,6 +4,7 @@ import TaskdeckKit
 /// Edits one task. Changes save shortly after you stop typing, and when you leave.
 struct TaskDetailView: View {
     @Environment(TaskdeckStore.self) private var store
+    @Environment(AgendaStore.self) private var agenda
     let taskID: String
     @Binding var selection: String?
     @State private var draft: TaskItem?
@@ -94,6 +95,19 @@ struct TaskDetailView: View {
                 repeatPicker(task)
             }
             reminderPicker(task)
+        }
+
+        if !task.wrappedValue.isDone {
+            Section("Time Set Aside") {
+                let blocks = agenda.blocks(for: taskID)
+                ForEach(blocks.prefix(5)) { block in
+                    LabeledContent(block.date.label(), value: block.timeLabel)
+                }
+                if blocks.count > 5 {
+                    Text("and \(blocks.count - 5) more in the next eight weeks").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Set Time Aside…") { agenda.newBlock(on: task.wrappedValue.dueDate, for: task.wrappedValue) }
+            }
         }
 
         Section("Details") {

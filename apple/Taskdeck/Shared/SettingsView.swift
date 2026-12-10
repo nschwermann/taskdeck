@@ -64,6 +64,7 @@ private struct GeneralSettingsView: View {
                     Text(dictation.shortcutIsTaken
                         ? "Another app already uses that shortcut. Pick a different one."
                         : "Press the shortcut anywhere, say the task, and pause. Taskdeck adds it. Esc cancels.")
+                        .leadingFooter()
                 }
                 #endif
                 Section {
@@ -80,6 +81,7 @@ private struct GeneralSettingsView: View {
                     Text("Reminders")
                 } footer: {
                     Text("Reminders are scheduled on this device after each sync, so they fire even when the app is closed.")
+                        .leadingFooter()
                 }
                 #if os(iOS)
                 if let calendar = model.calendar { CalendarSettingsSections(settings: calendar) }
@@ -88,6 +90,7 @@ private struct GeneralSettingsView: View {
                     Button("Sign Out…", role: .destructive) { confirmSignOut = true }
                 } footer: {
                     Text("Signing out removes the token and this device's copy of your tasks. Your tasks stay on the server.")
+                        .leadingFooter()
                 }
             } else {
                 Text("Not signed in.")

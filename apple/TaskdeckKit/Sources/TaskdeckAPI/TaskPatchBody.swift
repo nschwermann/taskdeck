@@ -100,7 +100,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
 }
 
 extension KeyedEncodingContainer {
-    fileprivate mutating func encode<V>(_ field: PatchField<V>?, forKey key: Key) throws {
+    mutating func encode<V>(_ field: PatchField<V>?, forKey key: Key) throws {
         switch field {
         case nil: break
         case .clear: try encodeNil(forKey: key)
@@ -110,7 +110,7 @@ extension KeyedEncodingContainer {
 }
 
 extension KeyedDecodingContainer {
-    fileprivate func decodePatch<V>(forKey key: Key) throws -> PatchField<V>? {
+    func decodePatch<V>(forKey key: Key) throws -> PatchField<V>? {
         guard contains(key) else { return nil }
         if try decodeNil(forKey: key) { return .clear }
         return .set(try decode(V.self, forKey: key))

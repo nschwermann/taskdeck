@@ -72,3 +72,11 @@ extension DueTime {
         DueDate(.now).at(self).formatted(date: .omitted, time: .shortened)
     }
 }
+
+extension View {
+    /// Keeps a form footer that wraps lined up on the left; the Mac's grouped
+    /// forms would push it to the right.
+    func leadingFooter() -> some View {
+        multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

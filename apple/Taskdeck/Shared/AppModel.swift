@@ -10,6 +10,8 @@ import UserNotifications
 final class AppModel {
     /// The data, once signed in.
     private(set) var store: TaskdeckStore?
+    /// Time blocks and calendar events, once signed in.
+    private(set) var agenda: AgendaStore?
     /// The server's Google Calendar connection, once signed in.
     private(set) var calendar: CalendarSettings?
     /// The server the app is signed in to.
@@ -47,6 +49,7 @@ final class AppModel {
         credentials.clear()
         store = nil
         calendar = nil
+        agenda = nil
         serverURL = nil
     }
 
@@ -84,6 +87,7 @@ final class AppModel {
         }
         let remote = APIRemote(serverURL: credentials.serverURL, token: credentials.token)
         calendar = CalendarSettings(remote: remote)
+        agenda = AgendaStore(remote: remote)
         store = TaskdeckStore(
             remote: remote,
             persistence: persistence,

@@ -6,5 +6,6 @@ namingStrategy: idiomatic
 typeOverrides:
   schemas:
     # Generated structs drop `nil` fields, so they can't send the explicit
-    # `null` that clears a field. `TaskPatchBody` can.
+    # `null` that clears a field. These can.
     TaskPatch: TaskPatchBody
+    BlockPatch: BlockPatchBody

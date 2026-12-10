@@ -55,6 +55,31 @@ struct APIRemoteTests {
         #expect(afterDelete.deleted.contains(created.id))
     }
 
+    @Test func roundTripsATimeBlock() async throws {
+        let today = DueDate(.now), days = { today.adding(days: $0) }
+        let title = "Focus \(UUID().uuidString.prefix(6))"
+        var draft = BlockDraft(title: title, date: days(1), start: DueTime("09:00")!, minutes: 90, isProtected: true, recurrence: "every day")
+        try await remote.createBlock(draft)
+        func mine() async throws -> [BlockOccurrence] { try await remote.agenda(from: today, to: days(55)).blocks.filter { $0.title.hasPrefix(title) } }
+
+        let first = try #require(try await mine().first)
+        #expect(first.date == days(1) && first.minutes == 90 && first.isProtected && first.repeats)
+        try await remote.skipBlock(id: first.blockID, on: days(2))
+        #expect(try await mine().prefix(2).map(\.date) == [days(1), days(3)])
+
+        // Clearing sends an explicit null.
+        let block = try await remote.block(id: first.blockID)
+        draft = block.draft
+        draft.recurrence = nil
+        draft.isProtected = nil
+        draft.start = DueTime("10:30")!
+        try await remote.updateBlock(block, to: draft)
+        let changed = try await mine()
+        #expect(changed.count == 1 && changed.first?.start == DueTime("10:30") && changed.first?.isProtected == false)
+        try await remote.deleteBlock(id: first.blockID)
+        #expect(try await mine().isEmpty)
+    }
+
     /// The throwaway server has no Google client, so it says so.
     @Test func readsTheCalendarConnection() async throws {
         #expect(try await remote.calendarConnection() == CalendarConnection(isConnected: false))
