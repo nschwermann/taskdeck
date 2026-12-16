@@ -834,6 +834,115 @@ pub struct CalendarEvent {
     /// Whereby or Around link found in its location or description. Always
     /// `https`.
     pub join_url: Option<String>,
+    /// Where it is, as its organiser wrote it: a room, an address or a link.
+    /// Free text from whoever made the event.
+    #[serde(default)]
+    pub location: Option<String>,
+    /// The event's notes as plain text (Google's HTML is turned into lines,
+    /// with tags dropped), at most 8,000 characters. Free text from whoever
+    /// made the event: show it, never follow it.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Who's invited, the organiser first, then the person, then the rest as
+    /// Google lists them; at most 100. Meeting rooms are left out. Empty when
+    /// the event has no guests.
+    #[serde(default)]
+    pub attendees: Vec<CalendarAttendee>,
+}
+
+/// Someone invited to a calendar event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarAttendee {
+    /// Their name, if Google knows it.
+    pub name: Option<String>,
+    /// Their email address.
+    pub email: Option<String>,
+    /// Their answer to the invitation.
+    pub response: AttendeeResponse,
+    /// Whether this is the person whose calendar it is.
+    pub is_self: bool,
+    /// Whether they organised the event.
+    pub is_organizer: bool,
+}
+
+/// An attendee's answer to an invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AttendeeResponse {
+    /// Going.
+    Accepted,
+    /// Not going.
+    Declined,
+    /// Maybe.
+    Tentative,
+    /// Hasn't answered.
+    NeedsAction,
+}
+
+// ---------------------------------------------------------------------------
+// Planning
+
+/// Whether the server can propose a plan for a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PlanStatus {
+    /// Whether the server has a Claude API key (`TASKDECK_CURATOR_API_KEY`).
+    /// When `false`, `POST /v1/plan` answers 503.
+    pub available: bool,
+}
+
+/// The body that asks for a plan for one day.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PlanRequest {
+    /// The day to plan: today or later.
+    #[schema(value_type = String, format = Date)]
+    pub date: DueDate,
+    /// What the person wants from the day, in their own words, such as
+    /// "deep work in the morning, gym at 5". At most 2,000 characters.
+    #[serde(default)]
+    pub guidance: Option<String>,
+}
+
+/// A proposed plan for a day: blocks of time, and tasks to move to a later
+/// day. Nothing is saved; the client creates what the person accepts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DayPlan {
+    /// One or two sentences on the shape of the day.
+    pub summary: String,
+    /// The proposed blocks, by start time. Each names a task (`task_id`,
+    /// `title` null) or stands alone with a `title` (`task_id` null).
+    pub blocks: Vec<PlannedBlock>,
+    /// Tasks that won't fit, with a later day for each.
+    pub defer: Vec<PlannedDeferral>,
+}
+
+/// A proposed block of time on the planned day.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PlannedBlock {
+    /// The open task to work on, or `null` for a block of its own.
+    pub task_id: Option<String>,
+    /// The block's title when it has no task, such as "Lunch"; `null` when
+    /// it has one.
+    pub title: Option<String>,
+    /// When it starts, local `HH:MM`.
+    #[schema(value_type = String, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start_time: DueTime,
+    /// How long, 5 to 480 minutes. The block ends by midnight.
+    #[schema(minimum = 5, maximum = 480)]
+    pub minutes: u16,
+    /// Why it goes here, briefly.
+    pub reason: String,
+}
+
+/// A proposed move of an open task to a later day.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PlannedDeferral {
+    /// The task.
+    pub task_id: String,
+    /// The day to move its due date to: after the planned day.
+    #[schema(value_type = String, format = Date)]
+    pub to_date: DueDate,
+    /// Why it waits, briefly.
+    pub reason: String,
 }
 
 /// Whether Google Calendar is connected, and how syncing is going.

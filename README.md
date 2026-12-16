@@ -36,7 +36,7 @@ flowchart LR
 | Part | Path | What it is |
 | --- | --- | --- |
 | `taskdeck-core` | [`crates/taskdeck-core`](crates/taskdeck-core) | Domain types and rules with no I/O: validated slugs, dates and colours, sibling ordering, and the API's wire types. |
-| `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus an MCP endpoint with OAuth sign-in, token management, off-site backups and an optional curator that has Claude tidy new tasks. |
+| `taskdeck-server` | [`crates/taskdeck-server`](crates/taskdeck-server) | The HTTP API over one SQLite file, plus an MCP endpoint with OAuth sign-in, token management, off-site backups and an optional curator that has Claude tidy new tasks and propose a plan for a day. |
 | `taskdeck-cli` | [`crates/taskdeck-cli`](crates/taskdeck-cli) | The `taskdeck` command, for people and agents. |
 | OpenAPI contract | [`api/openapi.yaml`](api/openapi.yaml) | Generated from the server's code. A test fails if it drifts. The MCP tools ([`api/mcp-tools.json`](api/mcp-tools.json)) are generated from it the same way. |
 | TaskdeckKit | [`apple/TaskdeckKit`](apple/TaskdeckKit) | Swift package: the client generated from the contract at build time, the sync engine, the local store and app state. |
@@ -99,7 +99,10 @@ The curator turns on when `TASKDECK_CURATOR_API_KEY` is set. A few seconds after
 | `TASKDECK_CURATOR_API_KEY` | — | An Anthropic API key. Setting it turns the curator on. |
 | `TASKDECK_CURATOR_MODEL` | `claude-sonnet-5-5` | The Claude model to ask. |
 | `TASKDECK_CURATOR_DAILY_LIMIT` | `200` | The most tasks a day it sends to Claude; the rest stay as typed. A guard against a leaked token running up the bill. |
+| `TASKDECK_PLAN_DAILY_LIMIT` | `50` | The most days a day it plans (see below); past that, planning answers 429 until tomorrow. |
 | `TASKDECK_TIME_ZONE` | `UTC` | The same setting as above, so "tomorrow" means your tomorrow. |
+
+The same key turns on **planning a day**. Ask for a day (`POST /v1/plan`, with optional guidance such as "deep work in the morning, gym at 5") and Claude proposes blocks of time for your tasks, around that day's meetings and the blocks you already have, plus a later day for each task that won't fit. It looks at what's overdue or due that day first, then what's due in the next week and what's undated in the inbox, uses each task's length or a 30 to 60 minute guess, and assumes 09:00 to 18:00 unless you say otherwise. It only proposes: nothing changes until you accept blocks or moves in the app. The server checks every entry (real open tasks only, inside the day, not in the past) before you see it.
 
 ### Backups and restore
 
@@ -170,7 +173,7 @@ It uses the Google OAuth client from the MCP setup above, so set that up first. 
 4. In the app, open **Settings → Calendar**, click **Connect Google Calendar** and approve in the browser. The server reads your primary calendar at first; turn others on in the same place. (Or from a terminal: `taskdeck calendar connect`, `ls` and `read <name>`.)
 5. If you take bookings, open your booking page's settings in Google Calendar and have it check the "Taskdeck" calendar for conflicts, so protected blocks can't be booked over.
 
-Each event carries its join link when it has one: Google Meet's, a conferencing add-on's (Zoom's, say), or else a Zoom, Teams, Webex, Whereby or Around link in its location or description. Only `https` links to those services are taken from free text. The server reads events when asked (and keeps them for a minute), and writes blocks a couple of seconds after any change, plus every quarter hour to catch up after a failure. Past blocks stay on the calendar as a record. `taskdeck calendar status` shows the last write and any problem; `taskdeck calendar disconnect` revokes the server's access and leaves the "Taskdeck" calendar in place.
+Each event carries its join link when it has one: Google Meet's, a conferencing add-on's (Zoom's, say), or else a Zoom, Teams, Webex, Whereby or Around link in its location or description. Only `https` links to those services are taken from free text. Events also carry their location, their description as plain text (Google's formatting turned into lines) and their guests with each one's answer, so the apps can show an event's details. These are passed through, never stored. The server reads events when asked (and keeps them for a minute), and writes blocks a couple of seconds after any change, plus every quarter hour to catch up after a failure. Past blocks stay on the calendar as a record. `taskdeck calendar status` shows the last write and any problem; `taskdeck calendar disconnect` revokes the server's access and leaves the "Taskdeck" calendar in place.
 
 ## The `taskdeck` CLI
 
@@ -212,6 +215,7 @@ taskdeck block add --title Focus --start 14:00 --length 90m --protect
 taskdeck block ls                            # also block edit, block rm, block skip <id> <date>
 taskdeck agenda                              # today: blocks and calendar events by time, then what's due
 taskdeck agenda tomorrow --days 7
+taskdeck plan tomorrow -g "deep work in the morning, gym at 5"   # Claude proposes blocks and moves; changes nothing
 taskdeck calendar connect                    # also calendar status, ls, read <name> [--off], disconnect
 
 taskdeck list add Packing --template         # a template: tasks to copy, never due themselves
@@ -277,7 +281,8 @@ All endpoints except `/healthz` need `Authorization: Bearer <token>`. Errors are
 | `/v1/lists`, `/v1/projects`, `/v1/categories`, `/v1/blocks` | The same CRUD shape. A list can be a `template`, and a template with a `recurrence` is a routine. `POST /v1/blocks/{id}/skip` drops one day of a repeating block. |
 | `POST /v1/lists/{id}/apply` | Copies a template's open tasks onto a `date`, into the inbox or `list_id`, with time blocks from `start` if given. Returns the new `tasks` and `blocks`. |
 | `GET /v1/agenda?from=&to=` | The plan for up to 63 days: each block occurrence, what's due, what's overdue and, with Google Calendar connected, your events and the blocks they clash with. |
-| `/v1/calendar` | Google Calendar: `GET` the status, `POST /connect` for the URL to approve, `GET /calendars`, `PUT /read` to pick calendars, `GET /events`, `DELETE` to disconnect. |
+| `/v1/calendar` | Google Calendar: `GET` the status, `POST /connect` for the URL to approve, `GET /calendars`, `PUT /read` to pick calendars, `GET /events` (with location, description and guests), `DELETE` to disconnect. |
+| `GET/POST /v1/plan` | Planning a day: `GET` says whether the server can (`available`); `POST` with a `date` and optional `guidance` returns Claude's proposal: `blocks` of time, and tasks to `defer`. Writes nothing. 503 without a Claude key, 429 at the daily limit, 502 if Claude fails. |
 | `GET /v1/changes?since=<cursor>` | Everything written since the cursor, deletions included. This is how apps stay in sync. |
 
 ## Memory
@@ -297,6 +302,8 @@ Measured with `docker stats` on the release image (arm64, SQLite page cache capp
 | With Google Calendar: idle, Google client configured (the block writer waiting) | 1.4–1.7 MiB, the same as without |
 | With templates and routines: idle | 1.6 MiB (1.57 MiB before them, within the noise) |
 | With templates and routines: after a routine of 10 tasks ran, and 60 reads | 1.6–1.9 MiB |
+| With day planning and event details: idle, Claude key set | 1.2–1.4 MiB (1.25–1.28 MiB before them; the process's own memory is the same to 4 KB) |
+| With day planning: after a planning call to the Claude API | 1.9 MiB, back to one thread |
 
 The memory stays this low by design. One OS thread runs everything, and one SQLite connection with a small, fixed page cache does all the I/O. There are no sidecars, and backups run inside the process.
 

@@ -3,10 +3,11 @@
 //! A task line reads: short id, checkbox, priority, due, title, then
 //! `+project @category #tag`. Subtasks are indented under their parent.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use taskdeck_core::api::{
-    Agenda, Applied, Block, CalendarInfo, CalendarStatus, Category, List, Project, Task, TaskStatus,
+    Agenda, Applied, Block, CalendarInfo, CalendarStatus, Category, DayPlan, List, Project, Task, TaskStatus,
 };
 use taskdeck_core::{DueDate, Slug};
 
@@ -267,6 +268,55 @@ pub fn agenda(agenda: &Agenda) -> String {
             _ => break,
         }
     }
+    out
+}
+
+/// A proposed plan for `date`: its summary, each block by time, then the
+/// tasks to move. `titles` maps open task ids to titles.
+pub fn plan(date: &DueDate, plan: &DayPlan, titles: &HashMap<String, String>) -> String {
+    let mut out = format!("Proposed plan for {} {date}\n", date.date().strftime("%a"));
+    if !plan.summary.is_empty() {
+        let _ = writeln!(out, "{}", plan.summary);
+    }
+    out.push('\n');
+    if plan.blocks.is_empty() {
+        out.push_str("  No blocks proposed.\n");
+    }
+    let task = |id: &str| {
+        let title = titles.get(id).map_or("(a task)", String::as_str);
+        format!("{title}  ({})", short_id(id))
+    };
+    for block in &plan.blocks {
+        let start = block.start_time.time();
+        let end = start
+            .checked_add(jiff::Span::new().minutes(i64::from(block.minutes)))
+            .ok()
+            .filter(|end| *end > start)
+            .map_or_else(|| "24:00".to_owned(), |end| end.strftime("%H:%M").to_string());
+        let what = match (&block.task_id, &block.title) {
+            (Some(id), _) => task(id),
+            (None, Some(title)) => title.clone(),
+            (None, None) => String::new(),
+        };
+        let why = if block.reason.is_empty() {
+            String::new()
+        } else {
+            format!("  — {}", block.reason)
+        };
+        let _ = writeln!(out, "  {}-{end}  {what}{why}", block.start_time);
+    }
+    if !plan.defer.is_empty() {
+        out.push_str("\nMove to a later day\n");
+        for deferral in &plan.defer {
+            let why = if deferral.reason.is_empty() {
+                String::new()
+            } else {
+                format!("  — {}", deferral.reason)
+            };
+            let _ = writeln!(out, "  {}  → {}{why}", task(&deferral.task_id), deferral.to_date);
+        }
+    }
+    out.push_str("\nNothing has changed. Add the blocks you want with `taskdeck block add`.\n");
     out
 }
 
@@ -662,6 +712,34 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_lists_blocks_with_their_end_and_the_tasks_to_move() {
+        let proposal: DayPlan = serde_json::from_value(serde_json::json!({
+            "summary": "Report first.",
+            "blocks": [
+                { "task_id": "019baaaa1111", "title": null, "start_time": "09:00", "minutes": 90, "reason": "overdue" },
+                { "task_id": null, "title": "Lunch", "start_time": "23:30", "minutes": 30, "reason": "" },
+            ],
+            "defer": [{ "task_id": "019bbbbb2222", "to_date": "2026-12-20", "reason": "no room" }],
+        }))
+        .unwrap();
+        let titles = HashMap::from([("019baaaa1111".to_owned(), "Write report".to_owned())]);
+        let text = plan(&DueDate::parse("2026-12-17").unwrap(), &proposal, &titles);
+        assert!(
+            text.starts_with("Proposed plan for Thu 2026-12-17\nReport first.\n\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  09:00-10:30  Write report  (aaaa1111)  — overdue\n"),
+            "{text}"
+        );
+        assert!(text.contains("  23:30-24:00  Lunch\n"), "{text}");
+        assert!(
+            text.contains("  (a task)  (bbbb2222)  → 2026-12-20  — no room\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn the_agenda_mixes_events_with_blocks_and_marks_clashes() {
         use taskdeck_core::api::{AgendaBlock, CalendarEvent};
         let day = DueDate::parse("2026-12-10").unwrap();
@@ -680,6 +758,9 @@ mod tests {
             busy: true,
             html_link: None,
             join_url: None,
+            location: None,
+            description: None,
+            attendees: Vec::new(),
         };
         let agenda = Agenda {
             from: day.clone(),

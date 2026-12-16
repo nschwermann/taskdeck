@@ -86,6 +86,8 @@ pub struct CuratorConfig {
     pub time_zone: TimeZone,
     /// The most tasks to send to Claude per day (in `time_zone`).
     pub daily_limit: u32,
+    /// The most days to plan with Claude per day (see [`crate::planner`]).
+    pub plan_daily_limit: u32,
 }
 
 impl fmt::Debug for CuratorConfig {
@@ -95,6 +97,7 @@ impl fmt::Debug for CuratorConfig {
             .field("model", &self.model)
             .field("time_zone", &self.time_zone.iana_name())
             .field("daily_limit", &self.daily_limit)
+            .field("plan_daily_limit", &self.plan_daily_limit)
             .finish()
     }
 }
@@ -114,19 +117,18 @@ impl CuratorConfig {
         let model = var("TASKDECK_CURATOR_MODEL").unwrap_or_else(|| claude::DEFAULT_MODEL.to_owned());
         let time_zone =
             crate::config::time_zone(var("TASKDECK_TIME_ZONE").as_deref()).map_err(CuratorError::Config)?;
-        let daily_limit = match var("TASKDECK_CURATOR_DAILY_LIMIT") {
-            None => DEFAULT_DAILY_LIMIT,
-            Some(text) => text.parse().map_err(|_| {
-                CuratorError::Config(format!(
-                    "TASKDECK_CURATOR_DAILY_LIMIT must be a whole number, got `{text}`"
-                ))
-            })?,
+        let limit = |name: &str, default: u32| match var(name) {
+            None => Ok(default),
+            Some(text) => text
+                .parse()
+                .map_err(|_| CuratorError::Config(format!("{name} must be a whole number, got `{text}`"))),
         };
         Ok(Some(Self {
             api_key,
             model,
             time_zone,
-            daily_limit,
+            daily_limit: limit("TASKDECK_CURATOR_DAILY_LIMIT", DEFAULT_DAILY_LIMIT)?,
+            plan_daily_limit: limit("TASKDECK_PLAN_DAILY_LIMIT", crate::planner::DEFAULT_DAILY_LIMIT)?,
         }))
     }
 }
@@ -959,6 +961,14 @@ mod tests {
         assert_eq!(config.model, claude::DEFAULT_MODEL);
         assert_eq!(config.time_zone.iana_name(), Some("UTC"));
         assert_eq!(config.daily_limit, DEFAULT_DAILY_LIMIT);
+        assert_eq!(config.plan_daily_limit, crate::planner::DEFAULT_DAILY_LIMIT);
+        assert!(
+            CuratorConfig::from_lookup(env(&[
+                ("TASKDECK_CURATOR_API_KEY", "k"),
+                ("TASKDECK_PLAN_DAILY_LIMIT", "-1"),
+            ]))
+            .is_err()
+        );
         assert!(
             CuratorConfig::from_lookup(env(&[
                 ("TASKDECK_CURATOR_API_KEY", "k"),

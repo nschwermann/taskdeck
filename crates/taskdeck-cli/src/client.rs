@@ -11,8 +11,8 @@ use serde::de::DeserializeOwned;
 use taskdeck_core::DueDate;
 use taskdeck_core::api::{
     Agenda, Applied, ApplyTemplate, Block, BlockPatch, BlockQuery, CalendarInfo, CalendarStatus, Category,
-    ConnectUrl, List, ListPatch, MoveTask, NewBlock, NewList, NewTask, Occurrence, Problem, Project,
-    ReadCalendars, SkipBlock, Task, TaskPatch, TaskQuery,
+    ConnectUrl, DayPlan, List, ListPatch, MoveTask, NewBlock, NewList, NewTask, Occurrence, PlanRequest,
+    Problem, Project, ReadCalendars, SkipBlock, Task, TaskPatch, TaskQuery,
 };
 use ureq::Agent;
 use ureq::http::Response;
@@ -22,6 +22,9 @@ use crate::error::CliError;
 
 /// How long one request may take, end to end.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long planning a day may take: the server's Claude call can take 90
+/// seconds on its own.
+const PLAN_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// An authenticated connection to one server.
 pub struct Client {
@@ -200,6 +203,28 @@ impl Client {
             "/v1/agenda",
             &[("from", from.to_string()), ("to", to.to_string())],
         )
+    }
+
+    /// `POST /v1/plan`. Claude takes a while, so this waits longer than
+    /// other requests.
+    pub fn plan(&self, date: DueDate, guidance: Option<String>) -> Result<DayPlan, CliError> {
+        let url = format!("{}/v1/plan", self.url);
+        let body = serde_json::to_vec(&PlanRequest { date, guidance }).expect("API types always serialize");
+        let response = self
+            .agent
+            .post(&url)
+            .config()
+            .timeout_global(Some(PLAN_TIMEOUT))
+            .build()
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .send(&body[..])
+            .map_err(|source| CliError::Network {
+                url: url.clone(),
+                source,
+            })?;
+        decode(response)
     }
 
     /// `GET /v1/calendar`

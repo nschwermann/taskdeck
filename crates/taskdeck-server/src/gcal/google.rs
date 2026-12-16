@@ -164,7 +164,8 @@ pub struct Event {
     pub conference_data: Option<ConferenceData>,
     /// Where it is: a room, an address, or a meeting link.
     pub location: Option<String>,
-    /// The event's notes. Read only to find a meeting link, then dropped.
+    /// The event's notes, often HTML. Searched for a meeting link, and
+    /// passed on as plain text (see [`super::text`]).
     pub description: Option<String>,
 }
 
@@ -206,6 +207,16 @@ pub struct Attendee {
     pub is_self: bool,
     /// `accepted`, `declined`, `tentative` or `needsAction`.
     pub response_status: Option<String>,
+    /// Their email address.
+    pub email: Option<String>,
+    /// Their name, if Google knows it.
+    pub display_name: Option<String>,
+    /// Whether they organised the event.
+    #[serde(default)]
+    pub organizer: bool,
+    /// Whether this is a meeting room or other resource rather than a person.
+    #[serde(default)]
+    pub resource: bool,
 }
 
 /// Google, as the server uses it. [`HttpGoogle`] in production.
@@ -411,11 +422,13 @@ impl Google for HttpGoogle {
             ("orderBy", "startTime"),
             ("timeMin", from),
             ("timeMax", to),
-            ("maxResults", "250"),
+            // Small pages, so long descriptions and guest lists stay well
+            // under `MAX_RESPONSE_BYTES`.
+            ("maxResults", "100"),
             (
                 "fields",
                 "items(id,status,summary,start(date,dateTime),end(date,dateTime),transparency,\
-                 attendees(self,responseStatus),htmlLink,eventType,hangoutLink,\
+                 attendees(self,responseStatus,email,displayName,organizer,resource),htmlLink,eventType,hangoutLink,\
                  conferenceData(entryPoints(entryPointType,uri)),location,description),nextPageToken",
             ),
         ])

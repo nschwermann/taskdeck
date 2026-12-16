@@ -353,6 +353,7 @@ async fn events_join_the_agenda_and_busy_ones_clash_with_blocks() {
                 attendees: vec![Attendee {
                     is_self: true,
                     response_status: Some("declined".into()),
+                    ..Attendee::default()
                 }],
                 ..timed("declined", "15:00", "16:00")
             },
@@ -593,6 +594,75 @@ async fn events_carry_a_join_link_from_google_or_a_known_meeting_host() {
         ],
         "events at the same time come by id"
     );
-    // The description itself is never passed on.
-    assert!(agenda["events"][1].get("description").is_none());
+    // The details come along as text: the description without its markup.
+    let described = &agenda["events"][1];
+    assert_eq!(described["location"], "Room 2");
+    assert_eq!(
+        described["description"],
+        "Notes: https://docs.example.com/x\nJoin: https://acme.webex.com/meet/me"
+    );
+    assert_eq!(described["attendees"], json!([]));
+    assert_eq!(agenda["events"][0]["description"], Value::Null);
+}
+
+#[tokio::test]
+async fn events_carry_their_guests_and_details() {
+    let google = FakeGoogle::new();
+    let app = app(&google);
+    connect_as(&app, "me").await;
+    let day = plus(today(&app).await, 1);
+    let guest = |email: &str, response: &str| Attendee {
+        email: Some(email.into()),
+        response_status: Some(response.into()),
+        ..Attendee::default()
+    };
+    google.lock().events.insert(
+        "me@example.com".into(),
+        vec![Event {
+            id: "review".into(),
+            summary: Some("Design review".into()),
+            start: EventTime {
+                date: None,
+                date_time: Some(format!("{day}T16:00:00Z")),
+            },
+            end: EventTime {
+                date: None,
+                date_time: Some(format!("{day}T17:00:00Z")),
+            },
+            location: Some("  HQ, room 4\n".into()),
+            description: Some(
+                "<p>Bring <b>sketches</b> &amp; notes.</p><ul><li>One</li><li>Two</li></ul>".into(),
+            ),
+            attendees: vec![
+                guest("ann@example.com", "tentative"),
+                Attendee {
+                    resource: true,
+                    ..guest("room-4@resource.example.com", "accepted")
+                },
+                Attendee {
+                    is_self: true,
+                    ..guest("me@example.com", "needsAction")
+                },
+                Attendee {
+                    organizer: true,
+                    display_name: Some("Bo".into()),
+                    ..guest("bo@example.com", "accepted")
+                },
+            ],
+            ..Event::default()
+        }],
+    );
+
+    let events = app.get(&format!("/v1/calendar/events?from={day}&to={day}")).await;
+    let event = &events[0];
+    assert_eq!(event["location"], "HQ, room 4");
+    assert_eq!(event["description"], "Bring sketches & notes.\n\n• One\n• Two");
+    assert_eq!(
+        event["attendees"],
+        json!([
+            { "name": "Bo", "email": "bo@example.com", "response": "accepted", "is_self": false, "is_organizer": true },
+            { "name": null, "email": "me@example.com", "response": "needsAction", "is_self": true, "is_organizer": false },
+            { "name": null, "email": "ann@example.com", "response": "tentative", "is_self": false, "is_organizer": false },
+        ])
+    );
 }

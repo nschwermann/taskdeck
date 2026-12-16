@@ -170,6 +170,19 @@ pub fn open_due_by(conn: &Connection, due_by: &DueDate) -> AppResult<Vec<Task>> 
     rows::collect(stmt.query([due_by.as_str()])?, from_row)
 }
 
+/// Open live top-level tasks in list `list_id` with no due date, highest
+/// priority first, then in list order; at most `limit`.
+pub fn open_undated_in(conn: &Connection, list_id: &str, limit: usize) -> AppResult<Vec<Task>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM tasks t
+         WHERE t.deleted_at IS NULL AND t.status = 'open' AND t.due_date IS NULL
+           AND t.parent_id IS NULL AND t.list_id = ?1
+         ORDER BY t.priority DESC, t.position, t.id LIMIT ?2"
+    ))?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    rows::collect(stmt.query(params![list_id, limit])?, from_row)
+}
+
 /// Every task written after `rev`, deleted ones included.
 pub fn changed_since(conn: &Connection, rev: i64) -> AppResult<Vec<Task>> {
     let mut stmt = conn.prepare_cached(&format!(

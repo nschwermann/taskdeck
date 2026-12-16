@@ -31,9 +31,16 @@ pub enum AppError {
     /// connecting a Google account.
     #[error("{0}")]
     Forbidden(String),
-    /// An outside service (Google) failed or refused.
+    /// An outside service (Google, Claude) failed or refused.
     #[error("{0}")]
     Upstream(String),
+    /// A limit was reached, such as the day's plans; try again later.
+    #[error("{0}")]
+    TooManyRequests(String),
+    /// The server isn't set up for this, such as planning without a Claude
+    /// API key.
+    #[error("{0}")]
+    Unavailable(String),
     /// The database failed. Details are logged, never sent to the client.
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
@@ -53,6 +60,8 @@ impl AppError {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Upstream(_) => StatusCode::BAD_GATEWAY,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Corrupt(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

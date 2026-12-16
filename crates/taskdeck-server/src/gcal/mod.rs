@@ -6,8 +6,10 @@
 //!   [`GoogleCalendar::connected`]. The refresh token is kept in the database
 //!   (useless without the client secret); access tokens only in memory.
 //! * **Reading** asks Google for the events of the calendars the person
-//!   picked, on demand, and keeps the answer for a minute so polling clients
-//!   don't each cost a call.
+//!   picked, on demand, and keeps the answer in memory for a minute so
+//!   polling clients don't each cost a call. Events carry their details
+//!   (location, the description as plain text, guests; see [`text`]), which
+//!   are relayed and never written to the database.
 //! * **Writing**: the server is the only writer of the "Taskdeck" calendar.
 //!   [`GoogleCalendar::reconcile`] works out the event each current block
 //!   should be, and writes the ones whose hash changed. It runs a couple of
@@ -16,6 +18,7 @@
 
 pub mod google;
 pub mod join;
+pub mod text;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -626,9 +629,11 @@ fn convert(
         }
         _ => return None,
     };
-    // The description is read here for a link, and dropped with `event`.
     let join_url = join::join_url(&event);
     Some(CalendarEvent {
+        location: event.location.as_deref().and_then(text::location),
+        description: event.description.as_deref().and_then(text::description),
+        attendees: text::attendees(&event.attendees),
         id: event.id,
         calendar_id: calendar_id.to_owned(),
         calendar_name: entry.map_or_else(|| calendar_id.to_owned(), |e| e.name().to_owned()),
@@ -761,6 +766,7 @@ mod tests {
             attendees: vec![Attendee {
                 is_self: true,
                 response_status: Some("declined".into()),
+                ..Attendee::default()
             }],
             ..base.clone()
         };

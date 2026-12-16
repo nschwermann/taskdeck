@@ -90,6 +90,9 @@ pub enum Command {
     /// Show the plan for a day: time blocks and calendar events by time, then
     /// what's due.
     Agenda(AgendaArgs),
+    /// Ask Claude, on the server, to propose time blocks for a day and which
+    /// tasks to move. Prints the proposal; changes nothing.
+    Plan(PlanArgs),
     /// Google Calendar: connect it, and choose which calendars to read.
     #[command(subcommand)]
     Calendar(CalendarCommand),
@@ -305,6 +308,16 @@ pub struct AgendaArgs {
     /// How many days to show, 1 to 63.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=63))]
     pub days: u8,
+}
+
+/// `plan`
+#[derive(Debug, Args)]
+pub struct PlanArgs {
+    /// The day: YYYY-MM-DD, today or tomorrow. Defaults to today.
+    pub date: Option<String>,
+    /// What you want from the day, such as "deep work in the morning, gym at 5".
+    #[arg(long, short)]
+    pub guidance: Option<String>,
 }
 
 /// Filters for `ls`.

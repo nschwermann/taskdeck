@@ -17,6 +17,7 @@ pub mod calendar;
 pub mod categories;
 pub mod changes;
 pub mod lists;
+pub mod plan;
 pub mod projects;
 pub mod tasks;
 
@@ -39,6 +40,7 @@ use crate::error::AppError;
 use crate::gcal::GoogleCalendar;
 use crate::mcp::TaskdeckMcp;
 use crate::oauth::{self, OAuth};
+use crate::planner::Planner;
 
 /// What every handler can reach.
 #[derive(Clone)]
@@ -47,6 +49,8 @@ pub struct AppState {
     pub db: Arc<Db>,
     /// Tidies new tasks from devices, if it's on.
     pub curator: Option<Curator>,
+    /// Proposes plans for a day, when a Claude API key is set.
+    pub planner: Option<Arc<Planner>>,
     /// Signs MCP clients in, if it's configured.
     pub oauth: Option<Arc<OAuth>>,
     /// Reads the person's Google Calendar and writes blocks to it, when the
@@ -62,6 +66,7 @@ impl AppState {
         Self {
             db: Arc::new(db),
             curator: None,
+            planner: None,
             oauth: None,
             calendar: None,
             time_zone: None,
@@ -82,6 +87,15 @@ impl AppState {
     pub fn with_curator(self, curator: Curator) -> Self {
         Self {
             curator: Some(curator),
+            ..self
+        }
+    }
+
+    /// Plans days with `planner`.
+    #[must_use]
+    pub fn with_planner(self, planner: Planner) -> Self {
+        Self {
+            planner: Some(Arc::new(planner)),
             ..self
         }
     }
@@ -157,6 +171,7 @@ pub fn router(state: AppState) -> Router {
         .route("/calendar/calendars", get(calendar::calendars))
         .route("/calendar/read", put(calendar::set_read))
         .route("/calendar/events", get(calendar::events))
+        .route("/plan", get(plan::status).post(plan::plan))
         .route("/changes", get(changes::since))
         // The largest valid body (a task with 20,000 characters of notes) is
         // well under this; axum's default would allow 2 MiB.

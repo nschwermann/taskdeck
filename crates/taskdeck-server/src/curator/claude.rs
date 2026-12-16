@@ -109,6 +109,15 @@ pub fn request_body(model: &str, brief: &Brief) -> Value {
 /// Reads the suggestion out of a successful response body. A refusal is an
 /// error like any other: the task simply stays as typed.
 pub fn parse_reply(body: &Value) -> Result<Suggestion, CuratorError> {
+    let text = reply_text(body)?;
+    // The reply quotes the task, so only its size goes in the error (and the logs).
+    serde_json::from_str(&text)
+        .map_err(|e| CuratorError::Reply(format!("{e} in a {}-byte reply", text.len())))
+}
+
+/// The text of a finished reply: what structured output put there. Any
+/// other ending (a refusal, running out of tokens) is an error.
+pub fn reply_text(body: &Value) -> Result<String, CuratorError> {
     match body["stop_reason"].as_str() {
         Some("end_turn") => {}
         Some("refusal") => return Err(CuratorError::Reply("Claude declined".into())),
@@ -119,19 +128,16 @@ pub fn parse_reply(body: &Value) -> Result<Suggestion, CuratorError> {
             )));
         }
     }
-    let text = body["content"]
+    Ok(body["content"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|block| block["type"] == "text")
         .filter_map(|block| block["text"].as_str())
-        .collect::<String>();
-    // The reply quotes the task, so only its size goes in the error (and the logs).
-    serde_json::from_str(&text)
-        .map_err(|e| CuratorError::Reply(format!("{e} in a {}-byte reply", text.len())))
+        .collect::<String>())
 }
 
-/// The Claude Messages API.
+/// The Claude Messages API. The curator and the day planner share one.
 pub struct Claude {
     agent: Agent,
     api_key: String,
@@ -147,11 +153,16 @@ impl Claude {
             model: config.model.clone(),
         }
     }
-}
 
-impl Model for Claude {
-    fn suggest(&self, brief: &Brief) -> Result<Suggestion, CuratorError> {
-        let body = request_body(&self.model, brief).to_string();
+    /// The model asked.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Sends one Messages API request and returns the response body of a
+    /// `200`. Blocks until Claude answers, for at most 90 seconds.
+    pub fn send(&self, request: &Value) -> Result<Value, CuratorError> {
+        let body = request.to_string();
         let response = self
             .agent
             .post(ENDPOINT)
@@ -167,7 +178,13 @@ impl Model for Claude {
             let message = reply["error"]["message"].as_str().unwrap_or(&text).to_owned();
             return Err(CuratorError::Api { status, message });
         }
-        parse_reply(&reply)
+        Ok(reply)
+    }
+}
+
+impl Model for Claude {
+    fn suggest(&self, brief: &Brief) -> Result<Suggestion, CuratorError> {
+        parse_reply(&self.send(&request_body(&self.model, brief))?)
     }
 }
 

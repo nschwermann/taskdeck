@@ -11,7 +11,9 @@
 //! text anyone who invites the person can write, so only links to the
 //! meeting services on the list count: a "Join" button must not open an
 //! arbitrary site. Every link must be `https`, with no user name or port.
-//! The description is read only here and never kept.
+//! The description itself is also passed on as plain text (see
+//! [`super::text`]), as text to read; only this link is vetted for a
+//! "Join" button.
 
 use axum::http::Uri;
 

@@ -17,6 +17,7 @@ use taskdeck_server::gcal::GoogleCalendar;
 use taskdeck_server::gcal::google::HttpGoogle;
 use taskdeck_server::http::{self, AppState};
 use taskdeck_server::oauth::{HttpUpstream, OAuth, OAuthConfig};
+use taskdeck_server::planner::Planner;
 use taskdeck_server::{config, mcp, openapi};
 
 #[derive(Parser)]
@@ -318,10 +319,18 @@ fn serve(
             state = state.with_oauth(OAuth::new(config, upstream)).with_calendar(calendar);
         }
         if let Some(config) = curator {
-            tracing::info!(model = %config.model, time_zone = ?config.time_zone.iana_name(), "curator on");
-            let model = Arc::new(Claude::new(&config));
-            let curator = Curator::start(Arc::clone(&state.db), model, config.time_zone, config.daily_limit);
-            state = state.with_curator(curator);
+            tracing::info!(model = %config.model, time_zone = ?config.time_zone.iana_name(), "curator and planner on");
+            // One client serves both.
+            let claude = Arc::new(Claude::new(&config));
+            let curator = Curator::start(
+                Arc::clone(&state.db),
+                claude.clone(),
+                config.time_zone,
+                config.daily_limit,
+            );
+            state = state
+                .with_curator(curator)
+                .with_planner(Planner::new(claude, config.plan_daily_limit));
         }
         if let Some((backups, interval)) = backups {
             tokio::spawn(backup::run(

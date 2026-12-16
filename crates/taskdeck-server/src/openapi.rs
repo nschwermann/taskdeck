@@ -64,6 +64,30 @@ pub struct Forbidden(#[allow(dead_code)] Problem);
 )]
 pub struct BadGateway(#[allow(dead_code)] Problem);
 
+/// 502: Claude failed, or answered with something unusable.
+#[derive(ToResponse)]
+#[response(
+    description = "Claude failed, or answered with something unusable",
+    content_type = "application/problem+json"
+)]
+pub struct ClaudeFailed(#[allow(dead_code)] Problem);
+
+/// 429: a limit was reached; try again later.
+#[derive(ToResponse)]
+#[response(
+    description = "A limit was reached; try again later",
+    content_type = "application/problem+json"
+)]
+pub struct TooManyRequests(#[allow(dead_code)] Problem);
+
+/// 503: the server isn't set up for this.
+#[derive(ToResponse)]
+#[response(
+    description = "The server isn't set up for this",
+    content_type = "application/problem+json"
+)]
+pub struct Unavailable(#[allow(dead_code)] Problem);
+
 /// The Taskdeck API document.
 #[derive(OpenApi)]
 #[openapi(
@@ -90,11 +114,15 @@ pub struct BadGateway(#[allow(dead_code)] Problem);
         http::blocks::delete, http::blocks::skip, http::blocks::agenda,
         http::calendar::status, http::calendar::connect, http::calendar::disconnect,
         http::calendar::calendars, http::calendar::set_read, http::calendar::events,
+        http::plan::status, http::plan::plan,
         http::changes::since,
     ),
     components(
         schemas(Problem, StatusFilter, DueDate),
-        responses(BadRequest, NotFound, Conflict, Invalid, Unauthorized, Forbidden, BadGateway),
+        responses(
+            BadRequest, NotFound, Conflict, Invalid, Unauthorized, Forbidden, BadGateway,
+            ClaudeFailed, TooManyRequests, Unavailable,
+        ),
     ),
     modifiers(&SecurityAddon, &OptionalBodies),
     security(("bearer" = [])),
@@ -105,6 +133,7 @@ pub struct BadGateway(#[allow(dead_code)] Problem);
         (name = "categories", description = "Categories a task can belong to"),
         (name = "blocks", description = "Time blocks, and the agenda of a day"),
         (name = "calendar", description = "Google Calendar: the person's events, and blocks written to it"),
+        (name = "plan", description = "Claude's proposed plan for a day"),
         (name = "sync", description = "Keeping a local copy up to date"),
         (name = "meta", description = "Server status"),
     ),

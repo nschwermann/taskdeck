@@ -24,7 +24,7 @@ use taskdeck_core::api::{
 
 use crate::args::{
     AddArgs, AgendaArgs, ApplyArgs, BlockCommand, CalendarCommand, Cli, Command, EditArgs, ListCommand,
-    LsArgs,
+    LsArgs, PlanArgs,
 };
 use crate::client::Client;
 use crate::clock::{Clock, DueFilter};
@@ -101,6 +101,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Block(command) => app.block(command),
         Command::Agenda(args) => app.agenda(&args),
+        Command::Plan(args) => app.plan(args),
         Command::Calendar(command) => app.calendar(command),
     }
 }
@@ -339,6 +340,24 @@ impl App {
             .ok_or_else(|| CliError::Usage("--days goes past the last date there is".into()))?;
         let agenda = self.client.agenda(&from, &to)?;
         self.output(&agenda, || format::agenda(&agenda))
+    }
+
+    fn plan(&self, args: PlanArgs) -> Result<(), CliError> {
+        let date = self.clock.due_date(args.date.as_deref().unwrap_or("today"))?;
+        if !self.json {
+            eprintln!("Asking Claude to plan {date}; this can take a minute…");
+        }
+        let plan = self.client.plan(date.clone(), args.guidance)?;
+        if self.json {
+            return print_json(&plan);
+        }
+        let titles = self
+            .client
+            .tasks(&TaskQuery::default())?
+            .into_iter()
+            .map(|task| (task.id, task.title))
+            .collect();
+        print(&format::plan(&date, &plan, &titles))
     }
 
     fn calendar(&self, command: CalendarCommand) -> Result<(), CliError> {
