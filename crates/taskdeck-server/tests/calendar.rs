@@ -14,7 +14,8 @@ use support::{TestApp, id};
 use taskdeck_server::db::tokens::TokenKind;
 use taskdeck_server::gcal::GoogleCalendar;
 use taskdeck_server::gcal::google::{
-    AccessToken, Attendee, CalendarEntry, Event, EventTime, Google, GoogleError, Grant,
+    AccessToken, Attendee, CalendarEntry, ConferenceData, EntryPoint, Event, EventTime, Google, GoogleError,
+    Grant,
 };
 use taskdeck_server::oauth::{Clients, OAuth, OAuthConfig, Upstream};
 
@@ -518,4 +519,80 @@ async fn without_googles_client_the_calendar_says_how_to_set_it_up() {
     );
     assert_eq!(app.get("/v1/calendar").await["connected"], false);
     assert_eq!(app.get("/v1/agenda").await["events"], json!([]));
+}
+
+#[tokio::test]
+async fn events_carry_a_join_link_from_google_or_a_known_meeting_host() {
+    let google = FakeGoogle::new();
+    let app = app(&google);
+    connect_as(&app, "me").await;
+    let day = plus(today(&app).await, 1);
+    let at = |id: &str| Event {
+        id: id.into(),
+        summary: Some(format!("Call {id}")),
+        start: EventTime {
+            date: None,
+            date_time: Some(format!("{day}T16:00:00Z")),
+        },
+        end: EventTime {
+            date: None,
+            date_time: Some(format!("{day}T16:30:00Z")),
+        },
+        ..Event::default()
+    };
+    google.lock().events.insert(
+        "me@example.com".into(),
+        vec![
+            Event {
+                hangout_link: Some("https://meet.google.com/abc-defg-hij".into()),
+                ..at("meet")
+            },
+            Event {
+                conference_data: Some(ConferenceData {
+                    entry_points: vec![
+                        EntryPoint {
+                            entry_point_type: Some("phone".into()),
+                            uri: Some("tel:+1-555-0100".into()),
+                        },
+                        EntryPoint {
+                            entry_point_type: Some("video".into()),
+                            uri: Some("https://acme.zoom.us/j/42".into()),
+                        },
+                    ],
+                }),
+                ..at("addon")
+            },
+            Event {
+                location: Some("Room 2".into()),
+                description: Some(
+                    "Notes: https://docs.example.com/x <br>Join: https://acme.webex.com/meet/me".into(),
+                ),
+                ..at("described")
+            },
+            Event {
+                description: Some("Join at https://example.com/zoom.us/j/1 or http://zoom.us/j/2".into()),
+                ..at("untrusted")
+            },
+        ],
+    );
+
+    let agenda = app.get(&format!("/v1/agenda?from={day}&to={day}")).await;
+    let links: Vec<(&str, &Value)> = agenda["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["id"].as_str().unwrap(), &e["join_url"]))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("addon", &json!("https://acme.zoom.us/j/42")),
+            ("described", &json!("https://acme.webex.com/meet/me")),
+            ("meet", &json!("https://meet.google.com/abc-defg-hij")),
+            ("untrusted", &Value::Null),
+        ],
+        "events at the same time come by id"
+    );
+    // The description itself is never passed on.
+    assert!(agenda["events"][1].get("description").is_none());
 }

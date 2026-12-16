@@ -5,7 +5,7 @@
 //! and so on — are unit-tested without a server.
 
 use clap::{Args, Parser, Subcommand};
-use taskdeck_core::api::{BlockPatch, NewBlock, NewTask, Task, TaskPatch};
+use taskdeck_core::api::{BlockPatch, ListPatch, NewBlock, NewList, NewTask, Task, TaskPatch};
 use taskdeck_core::{DueTime, Recurrence, Slug};
 
 use crate::clock::Clock;
@@ -73,6 +73,13 @@ pub enum Command {
     },
     /// Show the lists.
     Lists,
+    /// Add or change a list, or make it a template or a routine.
+    #[command(subcommand)]
+    List(ListCommand),
+    /// Show the template lists, and when each routine runs next.
+    Templates,
+    /// Copy a template's open tasks onto a day, in the inbox unless --list.
+    Apply(ApplyArgs),
     /// Show the projects.
     Projects,
     /// Show the categories.
@@ -86,6 +93,79 @@ pub enum Command {
     /// Google Calendar: connect it, and choose which calendars to read.
     #[command(subcommand)]
     Calendar(CalendarCommand),
+}
+
+/// `list` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ListCommand {
+    /// Add a list: `list add Morning --template --repeat "every weekday" --at 07:00`.
+    Add(ListAddArgs),
+    /// Change a list: rename it, mark or unmark it as a template, set its routine.
+    Edit(ListEditArgs),
+}
+
+/// `list add`
+#[derive(Debug, Args)]
+pub struct ListAddArgs {
+    /// The name. Several words are joined, so quotes are optional.
+    #[arg(required = true, num_args = 1..)]
+    pub name: Vec<String>,
+    /// Make it a template: tasks to copy onto a day with `apply`, never due themselves.
+    #[arg(long)]
+    pub template: bool,
+    /// Make the template a routine that applies itself to the inbox on these
+    /// days: "every weekday", "every week on sat".
+    #[arg(long, value_name = "RULE", requires = "template")]
+    pub repeat: Option<String>,
+    /// Lay out the routine's tasks as time blocks from this time, HH:MM.
+    #[arg(long, value_name = "HH:MM", requires = "template")]
+    pub at: Option<String>,
+}
+
+/// `list edit`
+#[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is a flag")]
+pub struct ListEditArgs {
+    /// The list (name or id).
+    pub list: String,
+    /// A new name.
+    #[arg(long, value_name = "NAME")]
+    pub rename: Option<String>,
+    /// Make it a template.
+    #[arg(long, conflicts_with = "no_template")]
+    pub template: bool,
+    /// Make it an ordinary list again (which also ends its routine).
+    #[arg(long, conflicts_with_all = ["repeat", "at"])]
+    pub no_template: bool,
+    /// Run the template as a routine on these days: "every weekday".
+    #[arg(long, value_name = "RULE", conflicts_with = "no_repeat")]
+    pub repeat: Option<String>,
+    /// Stop the routine (the template stays).
+    #[arg(long)]
+    pub no_repeat: bool,
+    /// Lay out the routine's tasks as time blocks from this time, HH:MM.
+    #[arg(long, value_name = "HH:MM", conflicts_with = "no_at")]
+    pub at: Option<String>,
+    /// Lay out no time blocks.
+    #[arg(long)]
+    pub no_at: bool,
+}
+
+/// `apply`
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// The template (name or id), as `taskdeck templates` shows it.
+    pub template: String,
+    /// The day: YYYY-MM-DD, today or tomorrow. Defaults to today.
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+    /// Lay out a time block for each task from this time, HH:MM, one after
+    /// another (a task's --minutes, or 30).
+    #[arg(long, value_name = "HH:MM")]
+    pub at: Option<String>,
+    /// Put the copies in this list (name or id) instead of the inbox.
+    #[arg(long, short)]
+    pub list: Option<String>,
 }
 
 /// `calendar` subcommands.
@@ -276,6 +356,9 @@ pub struct TaskFields {
     /// Priority: 0 (none) to 3 (high).
     #[arg(long, short, value_parser = clap::value_parser!(u8).range(0..=3))]
     pub priority: Option<u8>,
+    /// How long it should take, in minutes (5 to 1440).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(5..=1440))]
+    pub minutes: Option<u16>,
     /// Project slug.
     #[arg(long)]
     pub project: Option<String>,
@@ -351,6 +434,9 @@ pub struct EditArgs {
     /// Clear the category.
     #[arg(long, conflicts_with = "category")]
     pub no_category: bool,
+    /// Clear the length estimate.
+    #[arg(long, conflicts_with = "minutes")]
+    pub no_minutes: bool,
     /// Remove every tag.
     #[arg(long, conflicts_with_all = ["tags", "add_tag", "remove_tag"])]
     pub no_tags: bool,
@@ -392,6 +478,7 @@ pub fn new_task(args: &AddArgs, names: &Names, clock: Clock) -> Result<NewTask, 
                 .map(Some)
         },
         priority: f.priority,
+        minutes: f.minutes,
         project_id: f
             .project
             .as_deref()
@@ -452,6 +539,11 @@ pub fn task_patch(
         patch.remind_at = Some(Some(clock.remind_at(remind)?));
     } else if let Some(before) = &f.remind_before {
         patch.remind_before = Some(Some(parse_minutes_before(before)?));
+    }
+    if args.no_minutes {
+        patch.minutes = Some(None);
+    } else if let Some(minutes) = f.minutes {
+        patch.minutes = Some(Some(minutes));
     }
     if args.no_project {
         patch.project_id = Some(None);
@@ -537,6 +629,53 @@ pub fn block_patch(args: &BlockEditArgs, clock: Clock) -> Result<BlockPatch, Cli
         patch.protected = Some(Some(protected));
     }
     Ok(patch)
+}
+
+/// Builds the body of `POST /v1/lists`.
+pub fn new_list(args: &ListAddArgs) -> Result<NewList, CliError> {
+    let name = args.name.join(" ");
+    if name.trim().is_empty() {
+        return Err(CliError::Usage("the name is empty".into()));
+    }
+    Ok(NewList {
+        name,
+        template: args.template.then_some(true),
+        recurrence: args.repeat.as_deref().map(parse_rule).transpose()?,
+        start_time: args
+            .at
+            .as_deref()
+            .map(|t| parse_flag_time("--at", t))
+            .transpose()?,
+    })
+}
+
+/// Builds the body of `PATCH /v1/lists/{id}`.
+pub fn list_patch(args: &ListEditArgs) -> Result<ListPatch, CliError> {
+    let mut patch = ListPatch {
+        name: args.rename.clone(),
+        ..ListPatch::default()
+    };
+    if args.template {
+        patch.template = Some(true);
+    } else if args.no_template {
+        patch.template = Some(false);
+    }
+    if args.no_repeat {
+        patch.recurrence = Some(None);
+    } else if let Some(rule) = &args.repeat {
+        patch.recurrence = Some(Some(parse_rule(rule)?));
+    }
+    if args.no_at {
+        patch.start_time = Some(None);
+    } else if let Some(at) = &args.at {
+        patch.start_time = Some(Some(parse_flag_time("--at", at)?));
+    }
+    Ok(patch)
+}
+
+/// Parses `--at`.
+pub fn parse_at(value: &str) -> Result<DueTime, CliError> {
+    parse_flag_time("--at", value)
 }
 
 fn protect_flag(protect: bool, no_protect: bool) -> Option<bool> {
@@ -800,6 +939,63 @@ mod tests {
         assert_eq!(
             serde_json::to_value(block_patch(&args, clock()).unwrap()).unwrap(),
             serde_json::json!({"minutes": 45, "protected": null, "recurrence": null})
+        );
+    }
+
+    #[test]
+    fn minutes_are_set_and_cleared() {
+        assert_eq!(add(&["Read", "--minutes", "45"]).unwrap().minutes, Some(45));
+        assert!(Cli::try_parse_from(["taskdeck", "add", "x", "--minutes", "2"]).is_err());
+        let current = task_with("019b0000-aaaa-7000-8000-00000000a1b2", "x");
+        assert_eq!(
+            serde_json::to_value(edit(&["--minutes", "90"], &current).unwrap()).unwrap(),
+            serde_json::json!({"minutes": 90})
+        );
+        assert_eq!(
+            serde_json::to_value(edit(&["--no-minutes"], &current).unwrap()).unwrap(),
+            serde_json::json!({"minutes": null})
+        );
+    }
+
+    #[test]
+    fn list_flags_make_templates_and_routines() {
+        let Command::List(ListCommand::Add(args)) = parse(&[
+            "list",
+            "add",
+            "Morning",
+            "--template",
+            "--repeat",
+            "weekdays",
+            "--at",
+            "07:00",
+        ]) else {
+            unreachable!()
+        };
+        assert_eq!(
+            serde_json::to_value(new_list(&args).unwrap()).unwrap(),
+            serde_json::json!({
+                "name": "Morning", "template": true, "recurrence": "every weekday", "start_time": "07:00"
+            })
+        );
+        // A routine needs a template.
+        assert!(Cli::try_parse_from(["taskdeck", "list", "add", "x", "--repeat", "daily"]).is_err());
+
+        let Command::List(ListCommand::Edit(args)) =
+            parse(&["list", "edit", "Morning", "--no-repeat", "--no-at"])
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            serde_json::to_value(list_patch(&args).unwrap()).unwrap(),
+            serde_json::json!({"recurrence": null, "start_time": null})
+        );
+        let Command::List(ListCommand::Edit(args)) = parse(&["list", "edit", "Morning", "--no-template"])
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            serde_json::to_value(list_patch(&args).unwrap()).unwrap(),
+            serde_json::json!({"template": false})
         );
     }
 

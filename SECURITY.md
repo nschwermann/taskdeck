@@ -18,6 +18,8 @@ Please use GitHub's private vulnerability reporting ("Report a vulnerability" on
 
 If `TASKDECK_CURATOR_API_KEY` is set, tasks typed on a device are sent to the Claude API, with your list, project, category and tag names, so it can fill in dates, reminders and labels. Turn it off by leaving the key unset.
 
+Tasks in template lists are never sent: a template's tasks aren't to-dos, and the curator neither tidies them nor moves anything into a template.
+
 Task text is treated as data, not instructions. The model's reply must match a fixed schema, and the server re-checks every field: it only fills fields that are empty, only uses lists, projects and categories that already exist, and skips a task that changed in the meantime. The worst a hostile task can do is give itself an odd title; the original stays in its history. Replies are not logged.
 
 ## MCP and OAuth
@@ -46,6 +48,7 @@ What it protects:
 - **The refresh token is stored in the database in plain text**, because the server needs it to act while you're away. On its own it is useless: using it also takes the OAuth client secret, which lives only in the server's environment. Backups contain it, which is one more reason to keep the bucket private. Disconnecting (`taskdeck calendar disconnect`) revokes it at Google and deletes it. You can also remove Taskdeck's access from your Google account's security settings at any time.
 - **Access tokens stay in memory** and never reach a log.
 - **What is written to Google** is each block's title (or its task's title), times and repeat rule. Nothing else about your tasks leaves the server.
+- **Join links** on events are trusted only from Google's own fields (`hangoutLink`, and a `video` entry point that Meet or a conferencing add-on put in `conferenceData`), or, from the free-text location and description, only when the link is to a known meeting service: `zoom.us` and its subdomains, `meet.google.com`, `teams.microsoft.com`, `teams.live.com`, subdomains of `webex.com`, `whereby.com` and `around.co`. Anyone who can invite you can write an event's description, so a "Join" button must not open an arbitrary site from it. Every link must be `https`, with no user name or port. This vouches for the site, not the meeting: an invite can still point to a real Zoom call someone else runs. The description is fetched only to find the link and isn't kept.
 
 ## Backups
 

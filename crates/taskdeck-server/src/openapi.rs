@@ -78,6 +78,7 @@ pub struct BadGateway(#[allow(dead_code)] Problem);
     paths(
         http::health,
         http::lists::all, http::lists::get, http::lists::create, http::lists::update, http::lists::delete,
+        http::lists::apply,
         http::tasks::all, http::tasks::get, http::tasks::create, http::tasks::update, http::tasks::delete,
         http::tasks::complete, http::tasks::reopen, http::tasks::skip, http::tasks::move_task,
         http::tasks::events, http::tasks::record_event,

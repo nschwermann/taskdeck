@@ -520,9 +520,10 @@ paths:
       tags:
       - sync
       summary: |-
-        Every list, task, project and category written since `since`, deleted rows
-        included. Clients keep a local copy in sync by calling this with the
-        previous response's `cursor`.
+        Every list, task, project, category and time block written since
+        `since`, deleted rows included. Clients keep a local copy in sync by
+        calling this with the previous response's `cursor`. Routines due today run
+        first, so their new tasks and the leftovers they delete are included.
       operationId: getChanges
       parameters:
       - name: since
@@ -563,7 +564,10 @@ paths:
     post:
       tags:
       - lists
-      summary: Creates a list at the end.
+      summary: |-
+        Creates a list at the end: an ordinary list, a template, or a routine (a
+        template with a repeat rule, which applies itself to the inbox on the days
+        the rule names).
       operationId: createList
       requestBody:
         content:
@@ -611,7 +615,9 @@ paths:
     delete:
       tags:
       - lists
-      summary: Deletes a list and every task in it. The last list can't be deleted.
+      summary: |-
+        Deletes a list and every task in it. The last list that isn't a template
+        can't be deleted.
       operationId: deleteList
       parameters:
       - name: id
@@ -632,7 +638,10 @@ paths:
     patch:
       tags:
       - lists
-      summary: Renames a list.
+      summary: |-
+        Renames a list, marks or unmarks it as a template, or sets its routine:
+        the repeat rule and the time its blocks start. A routine runs on the
+        first day its new rule names from today.
       operationId: updateList
       parameters:
       - name: id
@@ -654,6 +663,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/List'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Invalid'
+  /v1/lists/{id}/apply:
+    post:
+      tags:
+      - lists
+      summary: |-
+        Copies a template's open tasks onto a day: each top-level task in order,
+        with its open subtasks, due on `date` (at the task's own due time, if it
+        has one), into the inbox or `list_id`. Title, notes, priority, length,
+        labels, tags and a reminder relative to the due time are copied; the
+        repeat rule isn't. With `start`, a time block is laid out for each copy
+        without a due time, one after another, until midnight.
+      operationId: applyTemplate
+      parameters:
+      - name: id
+        in: path
+        description: The template list's id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyTemplate'
+        required: true
+      responses:
+        '201':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Applied'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -820,7 +873,9 @@ paths:
           type: string
       - name: due_by
         in: query
-        description: Only tasks due on or before this date (overdue and today, say).
+        description: |-
+          Only tasks due on or before this date (overdue and today, say).
+          Tasks in template lists are left out: they're never due.
         required: false
         schema:
           $ref: '#/components/schemas/DueDate'
@@ -1274,6 +1329,50 @@ components:
         title:
           type: string
           description: The block's title, or else its task's.
+    Applied:
+      type: object
+      description: What applying a template made.
+      required:
+      - tasks
+      - blocks
+      properties:
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Block'
+          description: The new time blocks, by start time.
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+          description: 'The new tasks in order: each top-level copy, then its subtasks.'
+    ApplyTemplate:
+      type: object
+      description: The body that applies a template to a day.
+      required:
+      - date
+      properties:
+        date:
+          type: string
+          format: date
+          description: The day the copies are due.
+        list_id:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The list to put the copies in. Defaults to the inbox: the first list
+            that isn't a template. Can't be a template.
+        start:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Lay out a time block for each top-level copy from this local time, one
+            after another: as long as the task's `minutes`, or 30 without. Tasks
+            with their own due time get none, and blocks stop at midnight. Leave
+            out for no blocks.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
     Block:
       type: object
       description: |-
@@ -1462,6 +1561,15 @@ components:
         id:
           type: string
           description: Google's id for the event (one occurrence of a repeating event).
+        join_url:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The link that joins the event's video call, if it has one: its Google
+            Meet link, a conferencing add-on's, or else a Zoom, Teams, Webex,
+            Whereby or Around link found in its location or description. Always
+            `https`.
         start_date:
           type: string
           format: date
@@ -1701,11 +1809,18 @@ components:
       - agent_launched
     List:
       type: object
-      description: A named list of tasks, such as "Inbox" or "Groceries".
+      description: |-
+        A named list of tasks, such as "Inbox" or "Groceries".
+
+        A list marked as a `template` holds tasks to copy rather than to do: a
+        morning routine, a packing list. `POST /v1/lists/{id}/apply` copies its
+        open tasks onto a day. A template with a `recurrence` is a routine: on
+        each day its rule names, the server applies it to the inbox by itself.
       required:
       - id
       - name
       - position
+      - template
       - created_at
       - updated_at
       - rev
@@ -1725,26 +1840,77 @@ components:
         name:
           type: string
           description: The list's name.
+        next_run:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: For a routine, the next day it runs. Worked out by the server; read-only.
         position:
           type: integer
           format: int64
           description: Sort key among lists; lower comes first. Assigned by the server.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            For a template, how often it applies itself to the inbox, which makes
+            it a routine: `every weekday`, say. The grammar is a task's, without
+            `after done`.
+          example: every weekday
         rev:
           type: integer
           format: int64
           description: The change counter value of the list's last write (see `GET /v1/changes`).
+        start_time:
+          type:
+          - string
+          - 'null'
+          description: |-
+            For a routine, the local time its run lays out time blocks from, one
+            after another. `null` lays out none.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        template:
+          type: boolean
+          description: |-
+            Whether the list is a template. Its tasks are never due: they're left
+            out of the agenda and of `due_by` listings, and the curator leaves
+            them alone.
         updated_at:
           $ref: '#/components/schemas/Timestamp'
           description: When the list last changed.
     ListPatch:
       type: object
-      description: A partial update to a list.
+      description: |-
+        A partial update to a list. Absent fields are left alone, and `null`
+        clears a nullable field.
       properties:
         name:
           type:
           - string
           - 'null'
           description: A new name.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            A new routine rule (see `NewList`), or `null` to stop the routine.
+            Setting or changing the rule starts the routine on the first day it
+            names from today (from tomorrow, if it already ran today).
+          example: every weekday
+        start_time:
+          type:
+          - string
+          - 'null'
+          description: A new start time for the routine's time blocks, or `null` for none.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        template:
+          type: boolean
+          description: |-
+            Mark or unmark the list as a template. Unmarking also ends its
+            routine. The last list that isn't a template can't become one.
     MoveTask:
       type: object
       description: Where to move a task.
@@ -1844,6 +2010,25 @@ components:
         name:
           type: string
           description: The list's name.
+        recurrence:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Make the template a routine that applies itself to the inbox on the
+            days this rule names, such as `every weekday`. Needs `template`.
+          example: every weekday
+        start_time:
+          type:
+          - string
+          - 'null'
+          description: |-
+            For a routine, the local time to lay out its tasks' time blocks from.
+            Needs `template`.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        template:
+          type: boolean
+          description: Make it a template (see `List`). Defaults to `false`.
     NewProject:
       type: object
       description: The body that creates a project.
@@ -1897,7 +2082,17 @@ components:
           type:
           - string
           - 'null'
-          description: The list to add to. Defaults to the parent's list, or else the first list.
+          description: |-
+            The list to add to. Defaults to the parent's list, or else the inbox
+            (the first list that isn't a template).
+        minutes:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: How long the task should take, 5 to 1440 minutes.
+          maximum: 1440
+          minimum: 5
         notes:
           type:
           - string
@@ -2186,6 +2381,14 @@ components:
         list_id:
           type: string
           description: The list the task belongs to.
+        minutes:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: 'How long the task should take, in minutes (5 to 1440): an estimate.'
+          maximum: 1440
+          minimum: 5
         next_due_date:
           type:
           - string
@@ -2247,6 +2450,14 @@ components:
           type: integer
           format: int64
           description: The change counter value of the task's last write.
+        routine_id:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The routine (a template list) whose run made this task, if any. When
+            the routine runs again, its earlier copies still open and overdue are
+            deleted. Set by the server; read-only.
         status:
           $ref: '#/components/schemas/TaskStatus'
           description: Whether the task is open or done.
@@ -2313,6 +2524,14 @@ components:
           - 'null'
           description: A new due time, or `null` to clear it.
           pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        minutes:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: A new length estimate, 5 to 1440 minutes, or `null` to clear it.
+          maximum: 1440
+          minimum: 5
         notes:
           type:
           - string

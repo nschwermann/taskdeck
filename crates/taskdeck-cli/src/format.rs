@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use taskdeck_core::api::{
-    Agenda, Block, CalendarInfo, CalendarStatus, Category, List, Project, Task, TaskStatus,
+    Agenda, Applied, Block, CalendarInfo, CalendarStatus, Category, List, Project, Task, TaskStatus,
 };
 use taskdeck_core::{DueDate, Slug};
 
@@ -295,6 +295,10 @@ fn timeline(agenda: &Agenda, date: &DueDate) -> Vec<String> {
             ),
             _ => format!("  all day      {}  [{}{free}]", event.title, event.calendar_name),
         };
+        let line = match &event.join_url {
+            Some(url) => format!("{line}  {url}"),
+            None => line,
+        };
         let key = event
             .start_time
             .as_ref()
@@ -414,6 +418,9 @@ pub fn task_detail(task: &Task, subtasks: &[Task], names: &Names, clock: Clock) 
         };
         field("remind", &format!("{}{before}", clock.local(remind)));
     }
+    if let Some(minutes) = task.minutes {
+        field("length", &minutes_text(u32::from(minutes)));
+    }
     if task.priority > 0 {
         field(
             "priority",
@@ -464,13 +471,78 @@ pub fn task_detail(task: &Task, subtasks: &[Task], names: &Names, clock: Clock) 
     out
 }
 
-/// Lists, one per line, with their ids.
+/// Lists, one per line, with their ids; templates say so.
 pub fn list_table(lists: &[List]) -> String {
     let width = lists.iter().map(|l| l.name.chars().count()).max().unwrap_or(0);
     lists.iter().fold(String::new(), |mut out, l| {
-        let _ = writeln!(out, "{:<width$}  {}", l.name, l.id);
+        let template = if l.template { "  (template)" } else { "" };
+        let _ = writeln!(out, "{:<width$}  {}{template}", l.name, l.id);
         out
     })
+}
+
+/// How a template runs: `every weekday at 07:00, next 2026-12-16`, or
+/// `applied by hand`.
+pub fn routine(list: &List) -> String {
+    let Some(rule) = &list.recurrence else {
+        return "applied by hand".to_owned();
+    };
+    let at = list
+        .start_time
+        .as_ref()
+        .map_or(String::new(), |time| format!(" at {time}"));
+    let next = list
+        .next_run
+        .as_ref()
+        .map_or_else(|| ", ended".to_owned(), |next| format!(", next {next}"));
+    format!("{rule}{at}{next}")
+}
+
+/// Template lists: name, id and how each runs.
+pub fn template_table(lists: &[List]) -> String {
+    let templates: Vec<&List> = lists.iter().filter(|l| l.template).collect();
+    if templates.is_empty() {
+        return "No templates. Make one with `taskdeck list add <name> --template`.\n".to_owned();
+    }
+    let width = templates
+        .iter()
+        .map(|l| l.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    templates.iter().fold(String::new(), |mut out, l| {
+        let _ = writeln!(out, "{:<width$}  {}  {}", l.name, l.id, routine(l));
+        out
+    })
+}
+
+/// One line confirming a list command: `Added list Morning (template, every weekday, next …)`.
+pub fn list_confirmation(verb: &str, list: &List) -> String {
+    if list.template {
+        format!("{verb} list {} (template, {})\n", list.name, routine(list))
+    } else {
+        format!("{verb} list {}\n", list.name)
+    }
+}
+
+/// What applying a template made: a line per task copied, then the blocks.
+pub fn applied(template: &str, date: &DueDate, applied: &Applied) -> String {
+    let mut out = format!(
+        "Applied {template} to {date}: {} task{}, {} block{}\n",
+        applied.tasks.len(),
+        if applied.tasks.len() == 1 { "" } else { "s" },
+        applied.blocks.len(),
+        if applied.blocks.len() == 1 { "" } else { "s" },
+    );
+    for task in &applied.tasks {
+        let indent = if task.parent_id.is_some() { "  " } else { "" };
+        let block = applied
+            .blocks
+            .iter()
+            .find(|b| b.task_id.as_deref() == Some(task.id.as_str()))
+            .map_or(String::new(), |b| format!("  {}", span(&b.start, b.minutes)));
+        let _ = writeln!(out, "  {indent}{:<8}  {}{block}", short_id(&task.id), task.title);
+    }
+    out
 }
 
 /// Projects: slug, name, and whether archived.
@@ -528,6 +600,10 @@ mod tests {
                 id: "list".into(),
                 name: "Inbox".into(),
                 position: 0,
+                template: false,
+                recurrence: None,
+                start_time: None,
+                next_run: None,
                 created_at: now.clone(),
                 updated_at: now.clone(),
                 deleted_at: None,
@@ -603,6 +679,7 @@ mod tests {
             end_time: end.map(time),
             busy: true,
             html_link: None,
+            join_url: None,
         };
         let agenda = Agenda {
             from: day.clone(),

@@ -158,6 +158,33 @@ pub struct Event {
     pub html_link: Option<String>,
     /// `default`, `outOfOffice`, `focusTime`, `workingLocation`, …
     pub event_type: Option<String>,
+    /// The Google Meet link Google attached, if any.
+    pub hangout_link: Option<String>,
+    /// The call Meet or a conferencing add-on attached, if any.
+    pub conference_data: Option<ConferenceData>,
+    /// Where it is: a room, an address, or a meeting link.
+    pub location: Option<String>,
+    /// The event's notes. Read only to find a meeting link, then dropped.
+    pub description: Option<String>,
+}
+
+/// The video call attached to an event (only the fields asked for).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConferenceData {
+    /// The ways to join: `video`, `phone`, `sip` or `more`.
+    #[serde(default)]
+    pub entry_points: Vec<EntryPoint>,
+}
+
+/// One way to join a call.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryPoint {
+    /// `video`, `phone`, `sip` or `more`.
+    pub entry_point_type: Option<String>,
+    /// The link or number.
+    pub uri: Option<String>,
 }
 
 /// The start or end of an event: a `date` for all-day events, else a `dateTime`.
@@ -388,7 +415,8 @@ impl Google for HttpGoogle {
             (
                 "fields",
                 "items(id,status,summary,start(date,dateTime),end(date,dateTime),transparency,\
-                 attendees(self,responseStatus),htmlLink,eventType),nextPageToken",
+                 attendees(self,responseStatus),htmlLink,eventType,hangoutLink,\
+                 conferenceData(entryPoints(entryPointType,uri)),location,description),nextPageToken",
             ),
         ])
         .expect("strings always encode");

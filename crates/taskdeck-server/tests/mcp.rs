@@ -644,3 +644,69 @@ async fn an_assistant_can_repeat_tasks_and_plan_a_day() {
     assert_eq!(agenda["blocks"][0]["title"], "Write report");
     assert_eq!(agenda["due"][0]["title"], "Write report");
 }
+
+#[tokio::test]
+async fn an_assistant_can_build_a_template_and_apply_it() {
+    let app = App::new();
+    let (_, token) = app
+        .state
+        .db
+        .write(|w| tokens::create(w, "assistant", TokenKind::Agent))
+        .unwrap();
+    let text = |result: &Value| -> Value {
+        assert_eq!(result["isError"], false, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    let list = text(
+        &app.call(
+            &token,
+            "create_list",
+            json!({ "name": "Packing", "template": true }),
+        )
+        .await,
+    );
+    assert_eq!(list["template"], true);
+    let list_id = list["id"].as_str().unwrap();
+    text(
+        &app.call(
+            &token,
+            "create_task",
+            json!({ "title": "Passport", "list_id": list_id, "minutes": 5 }),
+        )
+        .await,
+    );
+    let applied = text(
+        &app.call(
+            &token,
+            "apply_template",
+            json!({ "id": list_id, "date": "2030-02-01", "start": "18:00" }),
+        )
+        .await,
+    );
+    assert_eq!(applied["tasks"][0]["title"], "Passport");
+    assert_eq!(applied["tasks"][0]["due_date"], "2030-02-01");
+    assert_eq!(applied["tasks"][0]["created_by"], "assistant");
+    assert_eq!(applied["blocks"][0]["minutes"], 5);
+
+    let routine = text(
+        &app.call(
+            &token,
+            "update_list",
+            json!({ "id": list_id, "recurrence": "every year on feb 1", "start_time": "18:00" }),
+        )
+        .await,
+    );
+    assert_eq!(routine["recurrence"], "every year on feb 1");
+    assert_eq!(routine["start_time"], "18:00");
+    assert!(routine["next_run"].is_string());
+
+    let not_a_template = app
+        .call(
+            &token,
+            "apply_template",
+            json!({ "id": "nope", "date": "2030-02-01" }),
+        )
+        .await;
+    assert_eq!(not_a_template["isError"], true);
+}

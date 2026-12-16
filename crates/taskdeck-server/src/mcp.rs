@@ -26,13 +26,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use taskdeck_core::api::{
-    AgendaQuery, BlockPatch, BlockQuery, MoveTask, NewBlock, NewTask, Occurrence, SkipBlock, TaskPatch,
-    TaskQuery, TaskStatus,
+    AgendaQuery, ApplyTemplate, BlockPatch, BlockQuery, ListPatch, MoveTask, NewBlock, NewList, NewTask,
+    Occurrence, SkipBlock, TaskPatch, TaskQuery, TaskStatus,
 };
 use utoipa::OpenApi;
 
 use crate::db::tokens::Actor;
-use crate::db::{Db, blocks, categories, events, lists, projects, tasks};
+use crate::db::{Db, blocks, categories, events, lists, projects, tasks, templates};
 use crate::error::AppError;
 use crate::gcal::GoogleCalendar;
 use crate::openapi::ApiDoc;
@@ -61,6 +61,9 @@ const TOOLS: &[(&str, &str, Effect)] = &[
     ("move_task", "moveTask", Effect::Writes),
     ("delete_task", "deleteTask", Effect::Deletes),
     ("list_lists", "listLists", Effect::Reads),
+    ("create_list", "createList", Effect::Writes),
+    ("update_list", "updateList", Effect::Writes),
+    ("apply_template", "applyTemplate", Effect::Writes),
     ("list_projects", "listProjects", Effect::Reads),
     ("list_categories", "listCategories", Effect::Reads),
     ("get_agenda", "getAgenda", Effect::Reads),
@@ -88,7 +91,13 @@ const INSTRUCTIONS: &str = "Taskdeck holds one person's to-do list. Tasks live i
     high-priority tasks are protected time unless `protected` says otherwise. To plan a day, read \
     get_agenda first, then place blocks around what's there: with Google Calendar connected it \
     includes the person's calendar events, and a block that overlaps a busy event lists it in \
-    `clashes`; move such a block to free time. Ask before deleting a task or a block.";
+    `clashes`; move such a block to free time. A task's `minutes` is how long it should take. A list \
+    marked `template` holds tasks to copy, not to do (a morning routine, a packing list): \
+    apply_template copies its open tasks, with their subtasks, onto a day in the inbox, and with \
+    `start` lays out a block for each from that time. A template with a `recurrence` is a routine: \
+    on each day the rule names the server applies it by itself, laying out blocks from its \
+    `start_time`, and deletes the earlier copies still open. Don't add due dates to a template's \
+    tasks or plan around them. Ask before deleting a task or a block.";
 
 /// The MCP server: the tools, and the database they act on.
 #[derive(Clone)]
@@ -182,6 +191,20 @@ impl TaskdeckMcp {
                 Ok(serde_json::json!({ "deleted": id }))
             }
             "list_lists" => json(db.read(lists::all)),
+            "create_list" => {
+                let input = parse::<NewList>(args)?;
+                json(db.write(|w| lists::create_new(w, input)))
+            }
+            "update_list" => {
+                let id = take_id(&mut args)?;
+                let patch = parse::<ListPatch>(args)?;
+                json(db.write(|w| lists::update(w, &id, patch)))
+            }
+            "apply_template" => {
+                let id = take_id(&mut args)?;
+                let input = parse::<ApplyTemplate>(args)?;
+                json(db.write(|w| templates::apply(w, name_, &id, &input)))
+            }
             "list_projects" => json(db.read(projects::all)),
             "list_categories" => json(db.read(categories::all)),
             "list_blocks" => json(db.read(|c| blocks::list(c, &parse::<BlockQuery>(args)?))),
@@ -307,6 +330,10 @@ impl TaskdeckMcp {
             ));
         }
         let args = request.arguments.unwrap_or_default();
+        // As before the REST reads: run any routine that's due first.
+        if matches!(&*request.name, "list_tasks" | "get_agenda") {
+            templates::catch_up(&self.db);
+        }
         let outcome = if request.name == "get_agenda" {
             match parse::<AgendaQuery>(args) {
                 Ok(query) => json(crate::gcal::agenda(&self.db, self.calendar.as_ref(), &query).await),
@@ -416,7 +443,7 @@ fn operation_schema(document: &Value, operation_id: &str) -> (String, JsonObject
     }
     // The REST wording about curation and sync means nothing to an assistant.
     if operation_id == "createTask" {
-        let description = "Creates a task. A top-level task goes first in its list (the first list \
+        let description = "Creates a task. A top-level task goes first in its list (the inbox \
             if none is given); a subtask goes last under its parent.";
         return (description.to_owned(), schema);
     }

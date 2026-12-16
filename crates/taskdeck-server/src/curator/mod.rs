@@ -16,7 +16,8 @@
 //!
 //! It only fills in what the person left empty, never invents projects,
 //! categories or lists, and gives up if anyone touches the task while Claude
-//! is thinking. Its
+//! is thinking. A task in a template list is never curated (its dates are
+//! the template's, not deadlines), and no task is moved into one. Its
 //! edits are recorded like anyone else's, as the actor `curator`, with the
 //! title it replaced. Tasks from agent tokens, and imports, are left alone:
 //! they arrive structured already.
@@ -140,8 +141,8 @@ pub trait Model: Send + Sync + 'static {
 /// The existing lists and labels a task may be filed under.
 #[derive(Debug, Clone, Default)]
 pub struct Labels {
-    /// All lists, in order. The first is the default list, where tasks land
-    /// when no list is named.
+    /// The lists that aren't templates, in order. The first is the default
+    /// list (the inbox), where tasks land when no list is named.
     pub lists: Vec<List>,
     /// Projects that aren't archived.
     pub projects: Vec<Project>,
@@ -155,8 +156,10 @@ impl Labels {
     fn load(conn: &rusqlite::Connection) -> Result<Self, AppError> {
         let mut projects = projects::all(conn)?;
         projects.retain(|project| !project.archived);
+        let mut lists = lists::all(conn)?;
+        lists.retain(|list| !list.template);
         Ok(Self {
-            lists: lists::all(conn)?,
+            lists,
             projects,
             categories: categories::all(conn)?,
             tags: tasks::tags_in_use(conn, MAX_TAGS)?,
@@ -561,6 +564,9 @@ pub async fn curate(
         Err(AppError::NotFound(_)) => return Ok(Outcome::Skipped),
         Err(error) => return Err(error.into()),
     };
+    if db.read(|conn| in_template(conn, &task))? {
+        return Ok(Outcome::Skipped);
+    }
     let labels = db.read(Labels::load)?;
     let brief = Brief::new(task, labels, time_zone)?;
 
@@ -576,7 +582,10 @@ pub async fn curate(
             Err(AppError::NotFound(_)) => return Ok(Outcome::Skipped),
             Err(error) => return Err(error),
         };
-        if current.rev != brief.task.rev || current.status != TaskStatus::Open {
+        if current.rev != brief.task.rev
+            || current.status != TaskStatus::Open
+            || in_template(w.conn(), &current)?
+        {
             return Ok(Outcome::Skipped);
         }
         let changes = plan(
@@ -605,6 +614,11 @@ pub async fn curate(
         })
     })?;
     Ok(outcome)
+}
+
+/// Whether `task` is in a template list, which the curator never touches.
+fn in_template(conn: &rusqlite::Connection, task: &Task) -> Result<bool, AppError> {
+    Ok(lists::get(conn, &task.list_id)?.template)
 }
 
 #[cfg(test)]
@@ -642,7 +656,7 @@ mod tests {
 
     fn list(id: &str, name: &str) -> List {
         serde_json::from_value(json!({
-            "id": id, "name": name, "position": 0,
+            "id": id, "name": name, "position": 0, "template": false,
             "created_at": "2026-12-01T00:00:00.000Z", "updated_at": "2026-12-01T00:00:00.000Z",
             "deleted_at": null, "rev": 1
         }))

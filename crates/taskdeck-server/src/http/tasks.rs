@@ -9,7 +9,7 @@ use taskdeck_core::api::{
 
 use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created, OptionalJson};
 use crate::db::tokens::TokenKind;
-use crate::db::{events, tasks};
+use crate::db::{events, lists, tasks, templates};
 use crate::error::{AppError, AppResult};
 use crate::openapi::{BadRequest, Conflict, Invalid, NotFound};
 
@@ -21,6 +21,7 @@ pub async fn all(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<TaskQuery>,
 ) -> AppResult<ApiJson<Vec<Task>>> {
+    templates::catch_up(&app.db);
     app.db.read(|conn| tasks::list(conn, &query)).map(ApiJson)
 }
 
@@ -50,10 +51,14 @@ pub async fn create(
     AuthedActor(actor): AuthedActor,
     ApiJson(input): ApiJson<NewTask>,
 ) -> AppResult<Created<Task>> {
-    // Imports and agents send structured tasks; people type in a hurry.
+    // Imports and agents send structured tasks; people type in a hurry. A
+    // template's tasks are never curated.
     let curate = actor.kind == TokenKind::Device && input.external_id.is_none();
     let task = app.db.write(|w| tasks::create(w, &actor.name, input))?;
-    if curate && let Some(curator) = &app.curator {
+    if curate
+        && let Some(curator) = &app.curator
+        && !app.db.read(|conn| lists::get(conn, &task.list_id))?.template
+    {
         curator.submit(task.id.clone());
     }
     Ok(Created(task))

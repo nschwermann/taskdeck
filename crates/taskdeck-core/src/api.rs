@@ -18,6 +18,11 @@ use crate::{Color, DueDate, DueTime, Recurrence, Slug, Timestamp};
 // Lists
 
 /// A named list of tasks, such as "Inbox" or "Groceries".
+///
+/// A list marked as a `template` holds tasks to copy rather than to do: a
+/// morning routine, a packing list. `POST /v1/lists/{id}/apply` copies its
+/// open tasks onto a day. A template with a `recurrence` is a routine: on
+/// each day its rule names, the server applies it to the inbox by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct List {
     /// The list's id (a UUIDv7).
@@ -26,6 +31,22 @@ pub struct List {
     pub name: String,
     /// Sort key among lists; lower comes first. Assigned by the server.
     pub position: i64,
+    /// Whether the list is a template. Its tasks are never due: they're left
+    /// out of the agenda and of `due_by` listings, and the curator leaves
+    /// them alone.
+    pub template: bool,
+    /// For a template, how often it applies itself to the inbox, which makes
+    /// it a routine: `every weekday`, say. The grammar is a task's, without
+    /// `after done`.
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Recurrence>,
+    /// For a routine, the local time its run lays out time blocks from, one
+    /// after another. `null` lays out none.
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start_time: Option<DueTime>,
+    /// For a routine, the next day it runs. Worked out by the server; read-only.
+    #[schema(value_type = Option<String>, format = Date)]
+    pub next_run: Option<DueDate>,
     /// When the list was created.
     pub created_at: Timestamp,
     /// When the list last changed.
@@ -38,18 +59,84 @@ pub struct List {
 }
 
 /// The body that creates a list. New lists go at the end.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct NewList {
     /// The list's name.
     pub name: String,
+    /// Make it a template (see `List`). Defaults to `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub template: Option<bool>,
+    /// Make the template a routine that applies itself to the inbox on the
+    /// days this rule names, such as `every weekday`. Needs `template`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Recurrence>,
+    /// For a routine, the local time to lay out its tasks' time blocks from.
+    /// Needs `template`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start_time: Option<DueTime>,
 }
 
-/// A partial update to a list.
+/// A partial update to a list. Absent fields are left alone, and `null`
+/// clears a nullable field.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct ListPatch {
     /// A new name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Mark or unmark the list as a template. Unmarking also ends its
+    /// routine. The last list that isn't a template can't become one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub template: Option<bool>,
+    /// A new routine rule (see `NewList`), or `null` to stop the routine.
+    /// Setting or changing the rule starts the routine on the first day it
+    /// names from today (from tomorrow, if it already ran today).
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, example = "every weekday")]
+    pub recurrence: Option<Option<Recurrence>>,
+    /// A new start time for the routine's time blocks, or `null` for none.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start_time: Option<Option<DueTime>>,
+}
+
+/// The body that applies a template to a day.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApplyTemplate {
+    /// The day the copies are due.
+    #[schema(value_type = String, format = Date)]
+    pub date: DueDate,
+    /// Lay out a time block for each top-level copy from this local time, one
+    /// after another: as long as the task's `minutes`, or 30 without. Tasks
+    /// with their own due time get none, and blocks stop at midnight. Leave
+    /// out for no blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+    pub start: Option<DueTime>,
+    /// The list to put the copies in. Defaults to the inbox: the first list
+    /// that isn't a template. Can't be a template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<String>,
+}
+
+/// What applying a template made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Applied {
+    /// The new tasks in order: each top-level copy, then its subtasks.
+    pub tasks: Vec<Task>,
+    /// The new time blocks, by start time.
+    pub blocks: Vec<Block>,
 }
 
 // ---------------------------------------------------------------------------
@@ -116,12 +203,19 @@ pub struct Task {
     pub next_due_date: Option<DueDate>,
     /// 0 (none) to 3 (high).
     pub priority: u8,
+    /// How long the task should take, in minutes (5 to 1440): an estimate.
+    #[schema(minimum = 5, maximum = 1440)]
+    pub minutes: Option<u16>,
     /// The task's category.
     pub category_id: Option<String>,
     /// The task's project.
     pub project_id: Option<String>,
     /// Free tags, as slugs.
     pub tags: Vec<Slug>,
+    /// The routine (a template list) whose run made this task, if any. When
+    /// the routine runs again, its earlier copies still open and overdue are
+    /// deleted. Set by the server; read-only.
+    pub routine_id: Option<String>,
     /// Sort key among the task's siblings; lower comes first. Assigned by the server.
     pub position: i64,
     /// When the task was completed, while it is done.
@@ -148,7 +242,8 @@ pub struct Task {
 /// its parent's subtasks. Use `POST /v1/tasks/{id}/move` to place it elsewhere.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct NewTask {
-    /// The list to add to. Defaults to the parent's list, or else the first list.
+    /// The list to add to. Defaults to the parent's list, or else the inbox
+    /// (the first list that isn't a template).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_id: Option<String>,
     /// Makes the task a subtask of this top-level task.
@@ -197,6 +292,10 @@ pub struct NewTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 0, maximum = 3)]
     pub priority: Option<u8>,
+    /// How long the task should take, 5 to 1440 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 5, maximum = 1440)]
+    pub minutes: Option<u16>,
     /// The task's category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_id: Option<String>,
@@ -269,6 +368,14 @@ pub struct TaskPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 0, maximum = 3)]
     pub priority: Option<u8>,
+    /// A new length estimate, 5 to 1440 minutes, or `null` to clear it.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u16>, minimum = 5, maximum = 1440)]
+    pub minutes: Option<Option<u16>>,
     /// A new category, or `null` to clear it.
     #[serde(
         default,
@@ -334,6 +441,7 @@ pub struct TaskQuery {
     /// Only tasks carrying this tag.
     pub tag: Option<String>,
     /// Only tasks due on or before this date (overdue and today, say).
+    /// Tasks in template lists are left out: they're never due.
     pub due_by: Option<DueDate>,
     /// Only the task with this external id.
     pub external_id: Option<String>,
@@ -721,6 +829,11 @@ pub struct CalendarEvent {
     pub busy: bool,
     /// The event in Google Calendar on the web.
     pub html_link: Option<String>,
+    /// The link that joins the event's video call, if it has one: its Google
+    /// Meet link, a conferencing add-on's, or else a Zoom, Teams, Webex,
+    /// Whereby or Around link found in its location or description. Always
+    /// `https`.
+    pub join_url: Option<String>,
 }
 
 /// Whether Google Calendar is connected, and how syncing is going.
@@ -939,6 +1052,20 @@ mod tests {
         assert_eq!(patch.due_date, Some(None));
         assert_eq!(patch.due_time, None);
         assert_eq!(patch.priority, Some(2));
+    }
+
+    #[test]
+    fn minutes_and_routine_fields_patch_like_other_nullable_fields() {
+        let clear: TaskPatch = serde_json::from_str(r#"{"minutes":null}"#).unwrap();
+        assert_eq!(clear.minutes, Some(None));
+        let set: TaskPatch = serde_json::from_str(r#"{"minutes":45}"#).unwrap();
+        assert_eq!(set.minutes, Some(Some(45)));
+        let list: ListPatch =
+            serde_json::from_str(r#"{"recurrence":null,"start_time":"07:00","template":true}"#).unwrap();
+        assert_eq!(list.recurrence, Some(None));
+        assert_eq!(list.start_time.unwrap().unwrap().as_str(), "07:00");
+        assert_eq!(list.template, Some(true));
+        assert!(serde_json::from_str::<ListPatch>(r#"{"recurrence":"sometimes"}"#).is_err());
     }
 
     #[test]

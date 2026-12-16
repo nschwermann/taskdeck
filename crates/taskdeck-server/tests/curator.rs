@@ -9,7 +9,7 @@ use axum::http::Method;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use support::TestApp;
-use taskdeck_server::curator::{Brief, Curator, CuratorError, Model, Suggestion};
+use taskdeck_server::curator::{self, Brief, Curator, CuratorError, Model, Outcome, Suggestion};
 use taskdeck_server::db::tokens::TokenKind;
 
 /// Answers every task the same way, and remembers the titles it was shown.
@@ -215,4 +215,46 @@ async fn a_repeat_becomes_a_rule_starting_on_its_first_day() {
     let today = jiff::Timestamp::now().to_zoned(TimeZone::UTC).date();
     assert_eq!(due.weekday(), jiff::civil::Weekday::Sunday);
     assert!(due >= today && due < today + jiff::Span::new().days(7));
+}
+
+#[tokio::test]
+async fn template_tasks_are_never_dated_and_nothing_moves_into_a_template() {
+    let model = Arc::new(Scripted {
+        answer: Mutex::new(tidy()),
+        seen: Mutex::default(),
+        gate: None,
+    });
+    let app = app_with(model.clone());
+    let template = support::id(
+        &app.post("/v1/lists", json!({ "name": "Morning", "template": true }))
+            .await,
+    );
+    let item = app
+        .task(json!({ "title": "stretch tomorrow 3pm urgent", "list_id": template }))
+        .await;
+    // Point Claude at the template for the next task: it must stay put.
+    *model.answer.lock().unwrap() = Suggestion {
+        list_id: Some(template.clone()),
+        ..tidy()
+    };
+    let typed = app.task(json!({ "title": "typed" })).await;
+    let task = curated(&app, &typed).await;
+    assert_ne!(task["list_id"], template.as_str());
+    assert_eq!(
+        *model.seen.lock().unwrap(),
+        ["typed"],
+        "the template's task never went to Claude"
+    );
+
+    let untouched = app.get(&format!("/v1/tasks/{item}")).await;
+    assert_eq!(untouched["title"], "stretch tomorrow 3pm urgent");
+    assert_eq!(untouched["due_date"], Value::Null);
+
+    // Even handed one directly, the curator leaves it alone.
+    let as_model: Arc<dyn Model> = model.clone();
+    let outcome = curator::curate(&app.state.db, &as_model, &TimeZone::UTC, &item)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Skipped), "{outcome:?}");
+    assert_eq!(model.seen.lock().unwrap().len(), 1);
 }

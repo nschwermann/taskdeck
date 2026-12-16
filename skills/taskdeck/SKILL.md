@@ -24,6 +24,10 @@ taskdeck agenda [today|tomorrow|DATE] [--days N]   # blocks and calendar events 
 taskdeck block add <task-id> --on tomorrow --start 09:00 --length 3h [--repeat "every weekday"]
 taskdeck block add --title Focus --start 14:00 --length 90m   # a block without a task
 taskdeck block ls | edit <id> | rm <id> | skip <id> <date>
+
+taskdeck templates                            # template lists, and when each routine runs next
+taskdeck apply <template> [--date D] [--at 07:00] [--list NAME]   # copy its open tasks onto a day
+taskdeck list add Morning --template [--repeat "every weekday" --at 07:00]   # also: list edit <list>
 ```
 
 - **Ids:** the 8-character short id from `ls` works anywhere an id does.
@@ -33,7 +37,8 @@ taskdeck block ls | edit <id> | rm <id> | skip <id> <date>
 - **Repeating:** `--repeat` takes a phrase: `every day`, `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15` / `on last day` / `on 2nd tue`, `every year on dec 24`, plus `after done` (count from completion) or `until YYYY-MM-DD`. `--no-repeat` stops it. Only top-level tasks with a due date repeat.
 - **Due date vs time block:** the due date is when it must be done; a block is when the user will work on it (local time, ending by midnight). Blocks for priority-3 tasks are protected time unless `--no-protect`. Check `taskdeck agenda` before planning a day: with Google Calendar connected it shows the user's meetings, and marks a block that "clashes with" one, which should move. Ask before filling someone's calendar. Don't run `taskdeck calendar connect` or `disconnect` yourself; those are the user's.
 - **Project, category and tags** are slugs. Run `taskdeck projects` / `categories` and use one that exists; don't guess. Tags are free (`-t`, repeatable).
-- **The list** defaults to the first one (the inbox). Use `--list NAME` only when the user names a list.
+- **The list** defaults to the inbox (the first list that isn't a template). Use `--list NAME` only when the user names a list.
+- **Templates** are lists of tasks to copy, not to do: a morning routine, a packing list. `apply` copies a template's open tasks (with subtasks) onto a day; `--at` also lays out a time block for each, as long as its `--minutes`, or 30. A template with `--repeat` is a routine: the server applies it by itself on those days and removes the previous run's unfinished copies. Don't date a template's tasks or treat them as due.
 - **Ask before completing, deleting or bulk-adding.** Adding the one task the user asked for is fine. Don't mark tasks done, delete them, or add a batch without their OK.
 
 ## Setup and the token

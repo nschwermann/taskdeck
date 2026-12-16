@@ -10,9 +10,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use taskdeck_core::DueDate;
 use taskdeck_core::api::{
-    Agenda, Block, BlockPatch, BlockQuery, CalendarInfo, CalendarStatus, Category, ConnectUrl, List,
-    MoveTask, NewBlock, NewTask, Occurrence, Problem, Project, ReadCalendars, SkipBlock, Task, TaskPatch,
-    TaskQuery,
+    Agenda, Applied, ApplyTemplate, Block, BlockPatch, BlockQuery, CalendarInfo, CalendarStatus, Category,
+    ConnectUrl, List, ListPatch, MoveTask, NewBlock, NewList, NewTask, Occurrence, Problem, Project,
+    ReadCalendars, SkipBlock, Task, TaskPatch, TaskQuery,
 };
 use ureq::Agent;
 use ureq::http::Response;
@@ -44,6 +44,21 @@ impl Client {
     /// `GET /v1/lists`
     pub fn lists(&self) -> Result<Vec<List>, CliError> {
         self.get("/v1/lists", &[])
+    }
+
+    /// `POST /v1/lists`
+    pub fn create_list(&self, list: &NewList) -> Result<List, CliError> {
+        self.send("POST", "/v1/lists", Some(list))
+    }
+
+    /// `PATCH /v1/lists/{id}`
+    pub fn update_list(&self, id: &str, patch: &ListPatch) -> Result<List, CliError> {
+        self.send("PATCH", &format!("/v1/lists/{}", segment(id)), Some(patch))
+    }
+
+    /// `POST /v1/lists/{id}/apply`
+    pub fn apply_template(&self, id: &str, body: &ApplyTemplate) -> Result<Applied, CliError> {
+        self.send("POST", &format!("/v1/lists/{}/apply", segment(id)), Some(body))
     }
 
     /// `GET /v1/projects`

@@ -15,6 +15,7 @@
 //!   hour, which retries failures.
 
 pub mod google;
+pub mod join;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -625,6 +626,8 @@ fn convert(
         }
         _ => return None,
     };
+    // The description is read here for a link, and dropped with `event`.
+    let join_url = join::join_url(&event);
     Some(CalendarEvent {
         id: event.id,
         calendar_id: calendar_id.to_owned(),
@@ -641,6 +644,7 @@ fn convert(
         end_time,
         busy: event.transparency.as_deref() != Some("transparent"),
         html_link: event.html_link,
+        join_url,
     })
 }
 

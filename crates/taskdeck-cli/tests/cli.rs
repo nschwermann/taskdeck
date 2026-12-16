@@ -224,3 +224,46 @@ fn missing_configuration_is_explained() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("no server URL"), "{stderr}");
 }
+
+#[test]
+fn templates_are_built_marked_and_applied() {
+    let server = Server::start();
+    let list = server.json(&["list", "add", "Packing", "--template"]);
+    assert_eq!(list["template"], true);
+    let first = short(&server.json(&["add", "Passport", "--list", "Packing", "--minutes", "10"])["id"]);
+    assert!(server.ok(&["show", &first]).contains("  length    10m\n"));
+    server.ok(&["add", "Charger", "--list", "Packing"]);
+    assert!(server.ok(&["lists"]).contains("(template)"));
+    assert!(server.ok(&["templates"]).contains("Packing"));
+
+    let out = server.ok(&["apply", "packing", "--date", "2030-03-01", "--at", "18:00"]);
+    assert!(
+        out.starts_with("Applied Packing to 2030-03-01: 2 tasks, 2 blocks\n"),
+        "{out}"
+    );
+    assert!(out.contains("Charger  18:00-18:30"), "{out}");
+    let applied = server.json(&["apply", "Packing", "--date", "2030-03-02", "--list", "Errands"]);
+    assert_eq!(applied["tasks"][0]["title"], "Charger");
+    assert_eq!(applied["blocks"], serde_json::json!([]));
+    assert!(server.fails(&["apply", "Errands"]).contains("isn't a template"));
+
+    let routine = server.json(&[
+        "list",
+        "edit",
+        "Packing",
+        "--repeat",
+        "every saturday",
+        "--at",
+        "08:00",
+    ]);
+    assert_eq!(routine["recurrence"], "every week on sat");
+    assert_eq!(routine["start_time"], "08:00");
+    assert!(
+        server
+            .ok(&["templates"])
+            .contains("every week on sat at 08:00, next ")
+    );
+    let plain = server.json(&["list", "edit", "Packing", "--no-template"]);
+    assert_eq!(plain["recurrence"], Value::Null);
+    assert!(server.ok(&["templates"]).starts_with("No templates."));
+}

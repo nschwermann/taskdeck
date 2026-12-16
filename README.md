@@ -78,7 +78,7 @@ docker exec <container> /taskdeck-server token create laptop
 | `TASKDECK_ADDR` | — | The address to listen on, e.g. `127.0.0.1:9000`. |
 | `PORT` | `8080` | Used when `TASKDECK_ADDR` is unset; hosts such as Railway set it. Listens on `[::]`. |
 | `TASKDECK_LOG` | `info` | Log level: `error`, `warn`, `info`, `debug` or `trace`. |
-| `TASKDECK_TIME_ZONE` | `UTC` | Your IANA time zone, such as `America/Chicago`. It decides what "today" means for repeating tasks and the agenda, keeps a repeating task's reminder at the same clock time across daylight-saving changes, and is what the curator and MCP clients read dates in. |
+| `TASKDECK_TIME_ZONE` | `UTC` | Your IANA time zone, such as `America/Chicago`. It decides what "today" means for repeating tasks, routines and the agenda, keeps a repeating task's reminder at the same clock time across daylight-saving changes, and is what the curator and MCP clients read dates in. |
 
 Backups to an S3-compatible bucket (Cloudflare R2, AWS S3, MinIO…) turn on when `TASKDECK_BACKUP_BUCKET` is set:
 
@@ -92,7 +92,7 @@ Backups to an S3-compatible bucket (Cloudflare R2, AWS S3, MinIO…) turn on whe
 | `TASKDECK_BACKUP_INTERVAL_SECS` | `3600` | How often to check for changes. A snapshot is taken only if something changed. |
 | `TASKDECK_BACKUP_KEEP` | `168` | How many snapshots to keep (a week of hourly ones). |
 
-The curator turns on when `TASKDECK_CURATOR_API_KEY` is set. A few seconds after you add a task from the app, it asks Claude to move dates, times and urgency out of the title into fields ("call plumber tmrw 9am urgent" becomes "Call plumber", due tomorrow at 09:00, priority 3). "Remind me" sets a reminder: at the time you name, or else at the due time, or 09:00 on the due date. "Every Sunday" or "each month on the 1st" becomes a repeat rule, starting on the first matching day if you named no date. It also shortens the title, files the task under a project or category you already have, turns typed `#hashtags` into tags, and moves a task out of the default list into another list it plainly belongs in ("milk" into Shopping). It only fills in what you left empty, and it never creates projects, categories or lists. A task you edit before it answers is left alone. Tasks from agent tokens and imports are skipped, since they arrive structured. Each tidy-up shows in the task's history as the actor `curator`, with the title it replaced.
+The curator turns on when `TASKDECK_CURATOR_API_KEY` is set. A few seconds after you add a task from the app, it asks Claude to move dates, times and urgency out of the title into fields ("call plumber tmrw 9am urgent" becomes "Call plumber", due tomorrow at 09:00, priority 3). "Remind me" sets a reminder: at the time you name, or else at the due time, or 09:00 on the due date. "Every Sunday" or "each month on the 1st" becomes a repeat rule, starting on the first matching day if you named no date. It also shortens the title, files the task under a project or category you already have, turns typed `#hashtags` into tags, and moves a task out of the default list into another list it plainly belongs in ("milk" into Shopping). It only fills in what you left empty, and it never creates projects, categories or lists. It leaves template lists alone: a task added to one isn't tidied, and nothing is moved into one. A task you edit before it answers is left alone. Tasks from agent tokens and imports are skipped, since they arrive structured. Each tidy-up shows in the task's history as the actor `curator`, with the title it replaced.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ Each token's name is recorded as the actor on everything it does, so a task's hi
 
 ### MCP for AI assistants
 
-`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has nineteen tools: list, get, create, update, complete, skip, reopen, move and delete tasks, see a task's history, list your lists, projects and categories, read the agenda for some days (with your Google Calendar events, when connected), and list, create, update, skip a day of and delete time blocks. Changes are recorded under the client's name.
+`/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an assistant such as Claude can work with your tasks directly. It has twenty-two tools: list, get, create, update, complete, skip, reopen, move and delete tasks, see a task's history, list, create and update lists (templates and routines included), apply a template to a day, list your projects and categories, read the agenda for some days (with your Google Calendar events, when connected), and list, create, update, skip a day of and delete time blocks. Changes are recorded under the client's name.
 
 Clients sign in with OAuth, and you sign in with Google. To turn it on:
 
@@ -170,7 +170,7 @@ It uses the Google OAuth client from the MCP setup above, so set that up first. 
 4. In the app, open **Settings → Calendar**, click **Connect Google Calendar** and approve in the browser. The server reads your primary calendar at first; turn others on in the same place. (Or from a terminal: `taskdeck calendar connect`, `ls` and `read <name>`.)
 5. If you take bookings, open your booking page's settings in Google Calendar and have it check the "Taskdeck" calendar for conflicts, so protected blocks can't be booked over.
 
-The server reads events when asked (and keeps them for a minute), and writes blocks a couple of seconds after any change, plus every quarter hour to catch up after a failure. Past blocks stay on the calendar as a record. `taskdeck calendar status` shows the last write and any problem; `taskdeck calendar disconnect` revokes the server's access and leaves the "Taskdeck" calendar in place.
+Each event carries its join link when it has one: Google Meet's, a conferencing add-on's (Zoom's, say), or else a Zoom, Teams, Webex, Whereby or Around link in its location or description. Only `https` links to those services are taken from free text. The server reads events when asked (and keeps them for a minute), and writes blocks a couple of seconds after any change, plus every quarter hour to catch up after a failure. Past blocks stay on the calendar as a record. `taskdeck calendar status` shows the last write and any problem; `taskdeck calendar disconnect` revokes the server's access and leaves the "Taskdeck" calendar in place.
 
 ## The `taskdeck` CLI
 
@@ -198,6 +198,7 @@ taskdeck add "Renew passport" --due 2026-12-24 --time 09:30 -p 2 --project home 
 taskdeck add "Call the bank" --remind "2026-12-09 08:00" --notes "About the wire fee"
 taskdeck show 7c2e91ab                       # short id: the last 8 characters of the id
 taskdeck add "Dentist" --due 2026-12-14 --time 15:00 --remind-before 30m
+taskdeck add "Read the RFC" --minutes 45                  # how long it should take; --no-minutes on edit clears it
 taskdeck edit 7c2e91ab --due tomorrow --add-tag waiting   # --no-due, --no-remind, … clear a field
 taskdeck done 7c2e91ab                       # also reopen, rm
 taskdeck lists | projects | categories
@@ -212,9 +213,19 @@ taskdeck block ls                            # also block edit, block rm, block 
 taskdeck agenda                              # today: blocks and calendar events by time, then what's due
 taskdeck agenda tomorrow --days 7
 taskdeck calendar connect                    # also calendar status, ls, read <name> [--off], disconnect
+
+taskdeck list add Packing --template         # a template: tasks to copy, never due themselves
+taskdeck add Passport --list Packing --minutes 5
+taskdeck apply packing --date 2027-01-03 --at 18:00 # copy its open tasks onto a day, with time blocks
+taskdeck list edit Morning --template --repeat "every weekday" --at 07:00   # a routine
+taskdeck templates                           # templates, and when each routine runs next
 ```
 
 **Repeating tasks.** `--repeat` takes a phrase: `every day`, `every 3 days`, `every weekday`, `every 2 weeks on mon,fri`, `every month on day 15`, `every month on last day`, `every month on 2nd tue`, `every year on dec 24`. Add `after done` to count from when you finish (`every 2 weeks after done`) and `until 2027-06-01` to end it. A repeating task stays one task: `done` moves its due date to the next occurrence (the first after both the old due date and today), carries its reminder and subtasks along, and the history keeps every completion. A rule that has run out closes the task.
+
+**Templates** are lists of tasks to copy rather than to do: a morning routine, a packing list, a weekly review. Build one from ordinary tasks and subtasks, mark the list as a template, and `apply` it to a day: its open tasks are copied in order, with their open subtasks, into the inbox (or `--list`), due that day. A task's own due time is kept, its length (`--minutes`), labels and a relative reminder come along, and its repeat rule doesn't. With `--at`, each copy without a due time also gets a time block, one after another, as long as its length or 30 minutes, until midnight. A template's tasks are never due: they stay out of `ls --due`, the agenda and the curator.
+
+**Routines** are templates that repeat (`--repeat`, the same phrases as tasks, without `after done`). On each day the rule names, the server applies the routine to the inbox by itself (laying out blocks from `--at`, if set) and deletes the previous runs' copies that are still open, so yesterday's unfinished routine doesn't pile up as overdue. It runs when a device, the CLI or an assistant next reads tasks that day; days nobody asked are skipped, not back-filled.
 
 **Time blocks** are when you'll work on something, separate from when it's due. A block has a day, a local start time and a length, and either belongs to a task or stands alone with a title. A task can have many blocks, and a block can repeat: "3 hours every weekday until it's done" is one repeating block, and it ends on its own when the task is done. Blocks for high-priority tasks are *protected* unless you say `--no-protect`; protection is what a calendar sync will use to mark the time busy.
 
@@ -261,7 +272,8 @@ All endpoints except `/healthz` need `Authorization: Bearer <token>`. Errors are
 | `GET/POST /v1/tasks`, `GET/PATCH/DELETE /v1/tasks/{id}` | Tasks and subtasks. Filter by list, status, project, category, tag or due date. |
 | `POST /v1/tasks/{id}/complete` · `/reopen` · `/skip` · `/move` | Status changes and placement. The server assigns positions. A repeating task moves to its next due date instead of closing. |
 | `GET/POST /v1/tasks/{id}/events` | A task's history, and client events such as `agent_launched`. |
-| `/v1/lists`, `/v1/projects`, `/v1/categories`, `/v1/blocks` | The same CRUD shape. `POST /v1/blocks/{id}/skip` drops one day of a repeating block. |
+| `/v1/lists`, `/v1/projects`, `/v1/categories`, `/v1/blocks` | The same CRUD shape. A list can be a `template`, and a template with a `recurrence` is a routine. `POST /v1/blocks/{id}/skip` drops one day of a repeating block. |
+| `POST /v1/lists/{id}/apply` | Copies a template's open tasks onto a `date`, into the inbox or `list_id`, with time blocks from `start` if given. Returns the new `tasks` and `blocks`. |
 | `GET /v1/agenda?from=&to=` | The plan for up to 63 days: each block occurrence, what's due, what's overdue and, with Google Calendar connected, your events and the blocks they clash with. |
 | `/v1/calendar` | Google Calendar: `GET` the status, `POST /connect` for the URL to approve, `GET /calendars`, `PUT /read` to pick calendars, `GET /events`, `DELETE` to disconnect. |
 | `GET /v1/changes?since=<cursor>` | Everything written since the cursor, deletions included. This is how apps stay in sync. |
@@ -281,6 +293,8 @@ Measured with `docker stats` on the release image (arm64, SQLite page cache capp
 | With scheduling: idle | 1.4 MiB |
 | With scheduling: after 300 tasks, 100 repeating blocks and 50 month-long agendas | 2.3 MiB |
 | With Google Calendar: idle, Google client configured (the block writer waiting) | 1.4–1.7 MiB, the same as without |
+| With templates and routines: idle | 1.6 MiB (1.57 MiB before them, within the noise) |
+| With templates and routines: after a routine of 10 tasks ran, and 60 reads | 1.6–1.9 MiB |
 
 The memory stays this low by design. One OS thread runs everything, and one SQLite connection with a small, fixed page cache does all the I/O. There are no sidecars, and backups run inside the process.
 
@@ -301,7 +315,7 @@ make -C apple test                                      # TaskdeckKit (Swift)
 2. ✅ **CLI, agent skill and deploy:** `taskdeck` for the terminal and for agents, backups to S3-compatible storage, and the Railway deploy.
 3. ✅ **TaskdeckKit and the Mac app:** the generated Swift client, the sync engine and local store, and the main window.
 4. ✅ **Remote MCP server:** an `/mcp` endpoint, so AI assistants such as Claude can read and edit tasks over the Model Context Protocol. Clients sign in with OAuth, and the server hands the login itself to Google.
-5. **Scheduling:** repeating tasks, time blocks, the agenda and Google Calendar (your events in the agenda, blocks written to a Taskdeck calendar, busy when protected and free otherwise) are in the server, the CLI, MCP and the apps. Next: a day and week calendar view with drag and drop.
+5. **Scheduling:** repeating tasks, time blocks, the agenda and Google Calendar (your events in the agenda, blocks written to a Taskdeck calendar, busy when protected and free otherwise) are in the server, the CLI, MCP and the apps. Templates and routines, task lengths and join links on events are in the server, the CLI and MCP. Next: a day and week calendar view with drag and drop.
 6. **Launch agent:** hand a task to Claude in its project's Herdr workspace.
 7. **Menu bar, settings and reminders** on macOS. A first menu bar extra, Settings window and local reminders are in.
 8. **iOS app.** A first version shares the Mac app's views and has a dictation widget and control; background refresh is next.

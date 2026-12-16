@@ -18,9 +18,14 @@ use std::process::ExitCode;
 use clap::Parser;
 use serde::Serialize;
 use taskdeck_core::DueDate;
-use taskdeck_core::api::{Block, BlockQuery, MoveTask, StatusFilter, Task, TaskQuery, TaskStatus};
+use taskdeck_core::api::{
+    ApplyTemplate, Block, BlockQuery, List, MoveTask, StatusFilter, Task, TaskQuery, TaskStatus,
+};
 
-use crate::args::{AddArgs, AgendaArgs, BlockCommand, CalendarCommand, Cli, Command, EditArgs, LsArgs};
+use crate::args::{
+    AddArgs, AgendaArgs, ApplyArgs, BlockCommand, CalendarCommand, Cli, Command, EditArgs, ListCommand,
+    LsArgs,
+};
 use crate::client::Client;
 use crate::clock::{Clock, DueFilter};
 use crate::config::Config;
@@ -79,6 +84,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let lists = app.client.lists()?;
             app.output(&lists, || format::list_table(&lists))
         }
+        Command::List(command) => app.list(command),
+        Command::Templates => {
+            let lists = app.client.lists()?;
+            let templates: Vec<&List> = lists.iter().filter(|l| l.template).collect();
+            app.output(&templates, || format::template_table(&lists))
+        }
+        Command::Apply(args) => app.apply(&args),
         Command::Projects => {
             let projects = app.client.projects()?;
             app.output(&projects, || format::project_table(&projects))
@@ -214,6 +226,49 @@ impl App {
             }
         }
         self.print_task("Updated", &task)
+    }
+
+    fn list(&self, command: ListCommand) -> Result<(), CliError> {
+        match command {
+            ListCommand::Add(args) => {
+                let list = self.client.create_list(&args::new_list(&args)?)?;
+                self.output(&list, || format::list_confirmation("Added", &list))
+            }
+            ListCommand::Edit(args) => {
+                let lists = self.client.lists()?;
+                let list = resolve::list(&lists, &args.list)?;
+                let patch = args::list_patch(&args)?;
+                if serde_json::to_string(&patch).is_ok_and(|json| json == "{}") {
+                    return Err(CliError::Usage(
+                        "nothing to change: pass --rename, --template, --repeat or --at".into(),
+                    ));
+                }
+                let list = self.client.update_list(&list.id, &patch)?;
+                self.output(&list, || format::list_confirmation("Updated", &list))
+            }
+        }
+    }
+
+    fn apply(&self, args: &ApplyArgs) -> Result<(), CliError> {
+        let lists = self.client.lists()?;
+        let template = resolve::list(&lists, &args.template)?;
+        if !template.template {
+            return Err(CliError::Usage(format!(
+                "`{}` isn't a template; see `taskdeck templates`",
+                template.name
+            )));
+        }
+        let body = ApplyTemplate {
+            date: self.clock.due_date(args.date.as_deref().unwrap_or("today"))?,
+            start: args.at.as_deref().map(args::parse_at).transpose()?,
+            list_id: args
+                .list
+                .as_deref()
+                .map(|l| resolve::list(&lists, l).map(|l| l.id.clone()))
+                .transpose()?,
+        };
+        let applied = self.client.apply_template(&template.id, &body)?;
+        self.output(&applied, || format::applied(&template.name, &body.date, &applied))
     }
 
     fn block(&self, command: BlockCommand) -> Result<(), CliError> {

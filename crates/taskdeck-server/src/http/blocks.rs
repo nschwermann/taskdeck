@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use taskdeck_core::api::{Agenda, AgendaQuery, Block, BlockPatch, BlockQuery, NewBlock, SkipBlock};
 
 use super::{ApiJson, ApiPath, ApiQuery, AppState, AuthedActor, Created};
-use crate::db::blocks;
+use crate::db::{blocks, templates};
 use crate::error::AppResult;
 use crate::openapi::{BadRequest, Invalid, NotFound};
 
@@ -105,6 +105,7 @@ pub async fn agenda(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<AgendaQuery>,
 ) -> AppResult<ApiJson<Agenda>> {
+    templates::catch_up(&app.db);
     crate::gcal::agenda(&app.db, app.calendar.as_ref(), &query)
         .await
         .map(ApiJson)

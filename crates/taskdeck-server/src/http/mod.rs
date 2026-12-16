@@ -120,6 +120,7 @@ pub fn router(state: AppState) -> Router {
             "/lists/{id}",
             get(lists::get).patch(lists::update).delete(lists::delete),
         )
+        .route("/lists/{id}/apply", post(lists::apply))
         .route("/tasks", get(tasks::all).post(tasks::create))
         .route(
             "/tasks/{id}",

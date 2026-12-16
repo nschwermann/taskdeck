@@ -32,7 +32,7 @@ pub const MAX_TAGS: usize = 20;
 const COLUMNS: &str = "t.id, t.list_id, t.parent_id, t.title, t.notes, t.status, t.due_date, \
     t.due_time, t.remind_at, t.priority, t.category_id, t.project_id, t.tags, t.position, \
     t.completed_at, t.created_by, t.external_id, t.created_at, t.updated_at, t.deleted_at, t.rev, \
-    t.recurrence, t.remind_before";
+    t.recurrence, t.remind_before, t.minutes, t.routine_id";
 
 fn from_row(row: &Row<'_>) -> AppResult<Task> {
     let status: String = col(row, "status")?;
@@ -62,9 +62,11 @@ fn from_row(row: &Row<'_>) -> AppResult<Task> {
         recurrence,
         next_due_date,
         priority: col(row, "priority")?,
+        minutes: col(row, "minutes")?,
         category_id: col(row, "category_id")?,
         project_id: col(row, "project_id")?,
         tags: rows::json(row, "tags")?,
+        routine_id: col(row, "routine_id")?,
         position: col(row, "position")?,
         completed_at: rows::opt_timestamp(row, "completed_at")?,
         created_by: col(row, "created_by")?,
@@ -143,6 +145,10 @@ pub fn list(conn: &Connection, query: &TaskQuery) -> AppResult<Vec<Task>> {
         StatusFilter::Done => sql.push_str(" AND t.status = 'done'"),
         StatusFilter::All => {}
     }
+    // A template's tasks are never due.
+    if due_by.is_some() {
+        sql.push_str(" AND l.template = 0");
+    }
     sql.push_str(
         " ORDER BY l.position, l.id,
                    COALESCE(p.position, t.position), COALESCE(p.id, t.id),
@@ -153,11 +159,12 @@ pub fn list(conn: &Connection, query: &TaskQuery) -> AppResult<Vec<Task>> {
 }
 
 /// Open live tasks due on or before `due_by`, by due date, then time (a set
-/// time first), then priority.
+/// time first), then priority. Tasks in template lists are left out: they
+/// are never due.
 pub fn open_due_by(conn: &Connection, due_by: &DueDate) -> AppResult<Vec<Task>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM tasks t
-         WHERE t.deleted_at IS NULL AND t.status = 'open' AND t.due_date <= ?1
+        "SELECT {COLUMNS} FROM tasks t JOIN lists l ON l.id = t.list_id
+         WHERE t.deleted_at IS NULL AND t.status = 'open' AND t.due_date <= ?1 AND l.template = 0
          ORDER BY t.due_date, t.due_time IS NULL, t.due_time, t.priority DESC, t.position, t.id"
     ))?;
     rows::collect(stmt.query([due_by.as_str()])?, from_row)
@@ -238,6 +245,17 @@ fn check_priority(priority: u8) -> AppResult<u8> {
     Ok(priority)
 }
 
+/// The shortest and longest a task's length estimate can be, the same as a
+/// time block's.
+const MINUTES: std::ops::RangeInclusive<u16> = 5..=1440;
+
+fn check_minutes(minutes: Option<u16>) -> AppResult<Option<u16>> {
+    if minutes.is_some_and(|m| !MINUTES.contains(&m)) {
+        return Err(ValidationError::new("minutes", "must be 5 to 1440").into());
+    }
+    Ok(minutes)
+}
+
 fn check_tags(tags: Vec<Slug>) -> AppResult<Vec<Slug>> {
     let tags = slug::dedupe(tags);
     if tags.len() > MAX_TAGS {
@@ -312,7 +330,7 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
              due_date = ?7, due_time = ?8, remind_at = ?9, priority = ?10, category_id = ?11,
              project_id = ?12, tags = ?13, position = ?14, completed_at = ?15,
              updated_at = ?16, deleted_at = ?17, rev = ?18, recurrence = ?19,
-             remind_before = ?20
+             remind_before = ?20, minutes = ?21
          WHERE id = ?1",
         params![
             task.id,
@@ -335,6 +353,7 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
             task.rev,
             task.recurrence.as_ref().map(ToString::to_string),
             task.remind_before,
+            task.minutes,
         ],
     )?;
     Ok(())
@@ -343,6 +362,28 @@ fn save(w: &mut Writer<'_>, task: &mut Task) -> AppResult<()> {
 /// Creates a task. A top-level task goes first in its list; a subtask goes
 /// last under its parent.
 pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task> {
+    insert(w, actor, input, None, json!({}))
+}
+
+/// Creates a copy of a template's task, as [`create`] does. `routine_id`
+/// marks a copy made by a routine's run; the history records the template.
+pub fn create_copy(
+    w: &mut Writer<'_>,
+    actor: &str,
+    input: NewTask,
+    template_id: &str,
+    routine_id: Option<&str>,
+) -> AppResult<Task> {
+    insert(w, actor, input, routine_id, json!({ "template": template_id }))
+}
+
+fn insert(
+    w: &mut Writer<'_>,
+    actor: &str,
+    input: NewTask,
+    routine_id: Option<&str>,
+    created: serde_json::Value,
+) -> AppResult<Task> {
     let title = text::title("title", &input.title)?;
     let notes = input
         .notes
@@ -369,6 +410,7 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
         w.zone(),
     )?;
     let priority = check_priority(input.priority.unwrap_or(0))?;
+    let minutes = check_minutes(input.minutes)?;
     let tags = check_tags(input.tags.unwrap_or_default())?;
     check_labels(
         w.conn(),
@@ -406,9 +448,10 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
         .execute(
             "INSERT INTO tasks (id, list_id, parent_id, title, notes, status, due_date, due_time,
                  remind_at, priority, category_id, project_id, tags, position, created_by,
-                 external_id, created_at, updated_at, rev, recurrence, remind_before)
+                 external_id, created_at, updated_at, rev, recurrence, remind_before, minutes,
+                 routine_id)
              VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18,
-                 ?19)",
+                 ?19, ?20, ?21)",
             params![
                 id,
                 list_id,
@@ -429,6 +472,8 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
                 rev,
                 recurrence.as_ref().map(ToString::to_string),
                 remind_before,
+                minutes,
+                routine_id,
             ],
         )
         .map_err(|e| {
@@ -439,7 +484,7 @@ pub fn create(w: &mut Writer<'_>, actor: &str, input: NewTask) -> AppResult<Task
                 )
             })
         })?;
-    events::record(w, &id, EventKind::Created, actor, json!({}))?;
+    events::record(w, &id, EventKind::Created, actor, created)?;
     get(w.conn(), &id)
 }
 
@@ -533,25 +578,20 @@ pub fn update_noting(
             changed.push("priority");
         }
     }
-    if let Some(Some(category_id)) = &input.category_id {
-        check_labels(w.conn(), Some(category_id), None)?;
-    }
-    if patch::apply(&mut task.category_id, input.category_id) {
-        changed.push("category_id");
-    }
-    if let Some(Some(project_id)) = &input.project_id {
-        check_labels(w.conn(), None, Some(project_id))?;
-    }
-    if patch::apply(&mut task.project_id, input.project_id) {
-        changed.push("project_id");
-    }
-    if let Some(tags) = input.tags {
-        let tags = check_tags(tags)?;
-        if tags != task.tags {
-            task.tags = tags;
-            changed.push("tags");
+    if let Some(minutes) = input.minutes {
+        let minutes = check_minutes(minutes)?;
+        if minutes != task.minutes {
+            task.minutes = minutes;
+            changed.push("minutes");
         }
     }
+    changed.extend(patch_labels(
+        w.conn(),
+        &mut task,
+        input.category_id,
+        input.project_id,
+        input.tags,
+    )?);
 
     if changed.is_empty() {
         return Ok(task);
@@ -560,6 +600,39 @@ pub fn update_noting(
     note.insert("fields".to_owned(), json!(changed));
     events::record(w, id, EventKind::Updated, actor, serde_json::Value::Object(note))?;
     Ok(task)
+}
+
+/// Applies a patch's category, project and tags to `task`, and returns the
+/// fields that changed.
+#[allow(clippy::option_option, reason = "absent, null or a value, as in the request")]
+fn patch_labels(
+    conn: &Connection,
+    task: &mut Task,
+    category_id: Option<Option<String>>,
+    project_id: Option<Option<String>>,
+    tags: Option<Vec<Slug>>,
+) -> AppResult<Vec<&'static str>> {
+    let mut changed = Vec::new();
+    if let Some(Some(category_id)) = &category_id {
+        check_labels(conn, Some(category_id), None)?;
+    }
+    if patch::apply(&mut task.category_id, category_id) {
+        changed.push("category_id");
+    }
+    if let Some(Some(project_id)) = &project_id {
+        check_labels(conn, None, Some(project_id))?;
+    }
+    if patch::apply(&mut task.project_id, project_id) {
+        changed.push("project_id");
+    }
+    if let Some(tags) = tags {
+        let tags = check_tags(tags)?;
+        if tags != task.tags {
+            task.tags = tags;
+            changed.push("tags");
+        }
+    }
+    Ok(changed)
 }
 
 /// Marks a task done or open again. Setting the status it already has is a no-op.

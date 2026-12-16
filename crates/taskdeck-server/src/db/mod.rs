@@ -23,6 +23,7 @@ pub mod oauth;
 pub mod projects;
 mod rows;
 pub mod tasks;
+pub mod templates;
 pub mod tokens;
 
 use std::path::Path;
@@ -43,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0003_recurrence_blocks.sql"),
     include_str!("../../migrations/0004_remind_before.sql"),
     include_str!("../../migrations/0005_google_calendar.sql"),
+    include_str!("../../migrations/0006_templates_routines.sql"),
 ];
 
 /// The schema version this build migrates databases to.
