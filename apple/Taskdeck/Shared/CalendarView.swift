@@ -56,10 +56,19 @@ struct CalendarView: View {
                         .foregroundStyle(.orange)
                         .padding(6)
                 }
-                header(days)
-                allDay(timelines)
-                Rectangle().fill(Theme.hairline).frame(height: 1)
-                grid(timelines)
+                if mode == .month {
+                    MonthGrid(month: anchor, timelines: timelines) { day in
+                        anchor = day
+                        mode = .day
+                    } drop: { items, day in
+                        dropOnDay(items, day, keepingTime: true)
+                    }
+                } else {
+                    header(days)
+                    allDay(timelines)
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    grid(timelines)
+                }
             }
             .background(Theme.canvas)
         }
@@ -93,17 +102,24 @@ struct CalendarView: View {
     // MARK: Days
 
     private var shownDays: [DueDate] {
-        guard mode == .week else { return [anchor] }
+        switch mode {
+        case .day: return [anchor]
+        case .week: return (0..<7).map { Self.weekStart(of: anchor).adding(days: $0) }
+        case .month: return MonthGrid.days(for: anchor)
+        }
+    }
+
+    /// The first day of the week `day` is in.
+    static func weekStart(of day: DueDate) -> DueDate {
         let calendar = Calendar.current
-        let weekday = calendar.component(.weekday, from: anchor.startOfDay())
-        let first = anchor.adding(days: -((weekday - calendar.firstWeekday + 7) % 7))
-        return (0..<7).map { first.adding(days: $0) }
+        let weekday = calendar.component(.weekday, from: day.startOfDay())
+        return day.adding(days: -((weekday - calendar.firstWeekday + 7) % 7))
     }
 
     private var title: String {
         let date = anchor.startOfDay()
         #if os(macOS)
-        if mode == .week { return date.formatted(.dateTime.month(.wide).year()) }
+        if mode != .day { return date.formatted(.dateTime.month(.wide).year()) }
         #endif
         return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
@@ -144,20 +160,23 @@ struct CalendarView: View {
             Picker("View", selection: $mode) {
                 Text("Day").tag(CalendarMode.day)
                 Text("Week").tag(CalendarMode.week)
+                #if os(macOS)
+                Text("Month").tag(CalendarMode.month)
+                #endif
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
             HStack(spacing: 0) {
                 Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 22) }
-                    .help(mode == .week ? "Previous week" : "Previous day")
+                    .help(mode == .month ? "Previous month" : mode == .week ? "Previous week" : "Previous day")
                 Rectangle().fill(Theme.stroke).frame(width: 1, height: 14)
                 Button("Today") { anchor = DueDate(.now) }
                     .font(.system(size: 12.5, weight: .semibold))
                     .padding(.horizontal, 10)
                 Rectangle().fill(Theme.stroke).frame(width: 1, height: 14)
                 Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 22) }
-                    .help(mode == .week ? "Next week" : "Next day")
+                    .help(mode == .month ? "Next month" : mode == .week ? "Next week" : "Next day")
             }
             .buttonStyle(.borderless)
             .padding(.vertical, 3)
@@ -176,7 +195,13 @@ struct CalendarView: View {
     #endif
 
     private func step(_ direction: Int) {
-        anchor = anchor.adding(days: direction * (mode == .week ? 7 : 1))
+        switch mode {
+        case .day: anchor = anchor.adding(days: direction)
+        case .week: anchor = anchor.adding(days: direction * 7)
+        case .month:
+            let moved = Calendar.current.date(byAdding: .month, value: direction, to: anchor.startOfDay()) ?? anchor.startOfDay()
+            anchor = DueDate(moved)
+        }
     }
 
     // MARK: Top rows
@@ -326,7 +351,7 @@ struct CalendarView: View {
 
     /// A task dropped on a day's top row becomes due that day, with no time;
     /// a template there copies its tasks to the day without blocks.
-    private func dropOnDay(_ items: [String], _ day: DueDate) -> Bool {
+    private func dropOnDay(_ items: [String], _ day: DueDate, keepingTime: Bool = false) -> Bool {
         let payload = items.lazy.compactMap(DragPayload.init).first
         if case .template(let id)? = payload, store.list(id)?.isTemplate == true {
             apply(template: id, on: day, at: nil)
@@ -334,8 +359,9 @@ struct CalendarView: View {
         }
         guard case .task(let id)? = payload, var task = store.task(id) else { return false }
         task.dueDate = day
-        task.dueTime = nil
-        Task { await store.save(task) }
+        if !keepingTime { task.dueTime = nil }
+        let edited = task
+        Task { await store.save(edited) }
         return true
     }
 
@@ -347,7 +373,7 @@ struct CalendarView: View {
 }
 
 enum CalendarMode: String {
-    case day, week
+    case day, week, month
 }
 
 /// A drag under way on the grid.

@@ -48,7 +48,8 @@ struct SwipeRow<Content: View>: View {
                     }
                 }
         }
-        .clipped()
+        // Leaves room in the margin for a category's notch.
+        .clipShape(Rectangle().inset(by: -14))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: SwipeState.shared.openRow) {
             if SwipeState.shared.openRow != id && offset != 0 && !isTracking { close() }

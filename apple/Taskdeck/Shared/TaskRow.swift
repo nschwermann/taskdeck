@@ -38,6 +38,13 @@ struct TaskRow: View {
         }
         .padding(.leading, task.parentID == nil ? 0 : 28)
         .padding(.vertical, compact ? 4 : 9)
+        // The category's notch sits in the margin, so titles stay lined up.
+        .overlay(alignment: .leading) {
+            if !compact {
+                CategoryNotch(categoryID: task.categoryID, height: 26)
+                    .offset(x: task.parentID == nil ? -11 : 17)
+            }
+        }
         .contentShape(Rectangle())
     }
 
@@ -45,9 +52,10 @@ struct TaskRow: View {
     private var details: some View {
         let today = DueDate(.now)
         let project = store.project(task.projectID)
+        let category = store.category(task.categoryID)
         let hasNotes = !task.notes.isEmpty
         let subtasks = task.parentID == nil ? store.snapshot.subtasks(of: task.id, includeDone: true) : []
-        if task.dueDate != nil || task.remindAt != nil || project != nil || !task.tags.isEmpty || hasNotes || task.minutes != nil || !subtasks.isEmpty {
+        if task.dueDate != nil || task.remindAt != nil || project != nil || category != nil || !task.tags.isEmpty || hasNotes || task.minutes != nil || !subtasks.isEmpty {
             HStack(spacing: 10) {
                 if let due = task.dueDate {
                     HStack(spacing: 3) {
@@ -81,6 +89,12 @@ struct TaskRow: View {
                     HStack(spacing: 4) {
                         Circle().fill(project.color.color).frame(width: 7, height: 7)
                         Text(project.name)
+                    }
+                }
+                if let category {
+                    HStack(spacing: 3) {
+                        Image(systemName: "tag.fill").foregroundStyle(category.color.color)
+                        Text(category.name)
                     }
                 }
                 ForEach(task.tags, id: \.self) { tag in

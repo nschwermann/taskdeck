@@ -30,6 +30,9 @@ struct TaskListRow: View {
         var actions = [SwipeAction(title: task.isDone ? "Reopen" : "Done", symbol: task.isDone ? "arrow.uturn.backward" : "checkmark", tint: .green) { toggle() }]
         if !task.isDone {
             actions.append(SwipeAction(title: "Tomorrow", symbol: "sunrise", tint: .orange) { snooze(days: 1) })
+            if task.dueDate != nil && task.recurrence == nil {
+                actions.append(SwipeAction(title: "Backlog", symbol: "tray.and.arrow.down", tint: .gray) { setDue(nil) })
+            }
         }
         return actions
     }
@@ -77,7 +80,7 @@ struct TaskListRow: View {
             Button("Today") { setDue(DueDate(.now)) }
             Button("Tomorrow") { setDue(DueDate(.now).adding(days: 1)) }
             Button("Next Week") { setDue(DueDate(.now).adding(days: 7)) }
-            Button("No Date") { setDue(nil) }
+            Button("Backlog (No Date)") { setDue(nil) }
         }
         Divider()
         Button("Delete", role: .destructive) { Task { await store.delete(task.id) } }

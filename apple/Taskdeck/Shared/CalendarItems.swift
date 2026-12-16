@@ -37,7 +37,7 @@ struct TimelineBox: View {
         switch placed.item {
         case .event(let event): Color(hex: event.color) ?? .gray
         case .block: .accentColor
-        case .task(let task): task.priority > 0 ? Theme.priority(task.priority) : .accentColor
+        case .task(let task): store.category(task.categoryID)?.color.color ?? (task.priority > 0 ? Theme.priority(task.priority) : .accentColor)
         }
     }
 
@@ -292,6 +292,7 @@ struct AllDayCell: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.stroke))
+            .overlay(alignment: .leading) { CategoryNotch(categoryID: task.categoryID, height: 11).padding(.leading, 1) }
             .contentShape(Rectangle())
             .onTapGesture { inspector.show(task: task.id) }
             .draggable(DragPayload.task(task.id).text) { DragPreview(title: task.title) }
@@ -427,8 +428,10 @@ struct PlanningTray: View {
             }
         }
         .padding(10)
+        .padding(.leading, store.category(task.categoryID) == nil ? 0 : 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(cornerRadius: 10)
+        .overlay(alignment: .leading) { CategoryNotch(categoryID: task.categoryID, height: 24).padding(.leading, 4) }
         .contentShape(Rectangle())
         if let pick {
             Button { pick(task) } label: { card }

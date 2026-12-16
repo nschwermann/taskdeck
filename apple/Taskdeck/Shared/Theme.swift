@@ -275,3 +275,22 @@ extension View {
         #endif
     }
 }
+
+/// A short bar in a task's category colour, on the edge of its row or card.
+/// Nothing when the task has no category.
+struct CategoryNotch: View {
+    @Environment(TaskdeckStore.self) private var store
+    let categoryID: String?
+    var height: CGFloat = 22
+    var width: CGFloat = 3
+
+    var body: some View {
+        if let category = store.category(categoryID) {
+            Capsule()
+                .fill(category.color.color)
+                .frame(width: width, height: height)
+                .help(category.name)
+                .accessibilityLabel("Category \(category.name)")
+        }
+    }
+}
