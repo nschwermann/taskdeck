@@ -119,10 +119,22 @@ actor FakeRemote: TaskdeckRemote {
         tasks[id] = nil
     }
 
-    func createList(name: String) async throws -> TaskList {
+    func createList(name: String, template: Bool) async throws -> TaskList {
         try checkFailure()
-        calls.append("list \(name)")
-        return TaskList(id: "list-\(name)", name: name, position: 1)
+        calls.append(template ? "template \(name)" : "list \(name)")
+        return TaskList(id: "list-\(name)", name: name, position: 1, isTemplate: template)
+    }
+
+    func updateList(id: String, from old: TaskList, to new: TaskList) async throws -> TaskList {
+        try checkFailure()
+        calls.append("update list \(id)")
+        return new
+    }
+
+    func applyTemplate(id: String, on day: DueDate, at start: DueTime?) async throws -> [TaskItem] {
+        try checkFailure()
+        calls.append("apply \(id) \(day)\(start.map { " \($0)" } ?? "")")
+        return [TaskItem(id: "copy-\(id)", listID: "inbox", title: "copy", dueDate: day)]
     }
 
     private func checkFailure() throws {

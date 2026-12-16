@@ -29,6 +29,7 @@ extension SmartView {
         case .tomorrow: "Tomorrow"
         case .week: "This Week"
         case .upcoming: "Upcoming"
+        case .calendar: "Calendar"
         case .list, .project, .category: ""
         }
     }
@@ -39,6 +40,7 @@ extension SmartView {
         case .tomorrow: "sunrise"
         case .week: "calendar.day.timeline.left"
         case .upcoming: "calendar"
+        case .calendar: "calendar.day.timeline.leading"
         case .list: "list.bullet"
         case .project: "folder"
         case .category: "tag"

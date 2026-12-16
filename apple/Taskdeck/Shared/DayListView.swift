@@ -144,6 +144,12 @@ struct DayListView: View {
         switch row {
         case .header(let day):
             DayHeader(day: day, today: today) { agenda.newBlock(on: day) }
+                .dropDestination(for: String.self) { items, _ in
+                    guard case .task(let id)? = items.lazy.compactMap(DragPayload.init).first, var task = store.task(id) else { return false }
+                    task.dueDate = day
+                    Task { await store.save(task) }
+                    return true
+                }
                 .selectionDisabled()
                 .listRowSeparator(.hidden)
         case .schedule(let day):

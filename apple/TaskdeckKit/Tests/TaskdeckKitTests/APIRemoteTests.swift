@@ -55,6 +55,39 @@ struct APIRemoteTests {
         #expect(afterDelete.deleted.contains(created.id))
     }
 
+    @Test func roundTripsATemplateAndARoutine() async throws {
+        let template = try await remote.createList(name: "Template \(UUID().uuidString.prefix(6))", template: true)
+        #expect(template.isTemplate)
+        var step = TaskDraft(title: "Stretch", listID: template.id)
+        step.minutes = 20
+        let item = try await remote.createTask(step)
+        #expect(item.minutes == 20)
+
+        // Clearing a length sends null.
+        var shorter = item
+        shorter.minutes = nil
+        #expect(try await remote.updateTask(id: item.id, TaskEditPayload(edit: TaskEdit(from: item, to: shorter))).minutes == nil)
+        _ = try await remote.updateTask(id: item.id, TaskEditPayload(edit: TaskEdit(from: shorter, to: item)))
+
+        let day = DueDate(.now).adding(days: 30)
+        let copies = try await remote.applyTemplate(id: template.id, on: day, at: DueTime("07:00"))
+        #expect(copies.map(\.title) == ["Stretch"] && copies.first?.dueDate == day && copies.first?.minutes == 20)
+
+        var routine = template
+        routine.recurrence = "every weekday"
+        routine.startTime = DueTime("07:30")
+        let saved = try await remote.updateList(id: template.id, from: template, to: routine)
+        #expect(saved.recurrence == "every weekday" && saved.startTime == DueTime("07:30") && saved.nextRun != nil)
+        var plain = saved
+        plain.recurrence = nil
+        plain.startTime = nil
+        let ended = try await remote.updateList(id: template.id, from: saved, to: plain)
+        #expect(ended.recurrence == nil && ended.startTime == nil)
+
+        for copy in copies { try await remote.deleteTask(id: copy.id) }
+        try await remote.deleteTask(id: item.id)
+    }
+
     @Test func roundTripsATimeBlock() async throws {
         let today = DueDate(.now), days = { today.adding(days: $0) }
         let title = "Focus \(UUID().uuidString.prefix(6))"

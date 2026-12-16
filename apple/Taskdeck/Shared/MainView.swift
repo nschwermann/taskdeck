@@ -16,7 +16,9 @@ struct MainView: View {
         NavigationSplitView {
             SidebarView(selection: $view)
         } content: {
-            if let view, view.isByDate {
+            if view == .calendar {
+                CalendarView(selection: $selectedTask)
+            } else if let view, view.isByDate {
                 DayListView(view: view, selection: $selectedTask)
                     .id(view)
             } else if let view {
@@ -55,17 +57,16 @@ struct MainView: View {
     }
 }
 
-/// What makes the agenda worth fetching again: every sync, every saved change
-/// (a task's title, priority and completion show in its blocks), and a
-/// different choice of calendars.
+/// What makes the agenda worth fetching again, besides each sync (which
+/// ``AppModel`` follows with a fetch): every saved change (a task's title,
+/// priority and completion show in its blocks), and a different choice of
+/// calendars.
 @MainActor
 private struct AgendaTrigger: Equatable {
-    let synced: Date?
     let saved: Date?
     let calendars: [String]?
 
     init(store: TaskdeckStore, calendar: CalendarSettings?) {
-        synced = store.lastSynced
         saved = store.lastSaved
         calendars = calendar?.connection?.readCalendarIDs
     }

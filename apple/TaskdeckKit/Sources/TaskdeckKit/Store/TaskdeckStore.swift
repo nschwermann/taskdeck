@@ -249,16 +249,46 @@ public final class TaskdeckStore {
         }
     }
 
-    /// Creates a list at the end.
+    /// Creates a list, or a template, at the end.
     @discardableResult
-    public func addList(named name: String) async -> TaskList? {
+    public func addList(named name: String, template: Bool = false) async -> TaskList? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
         do {
-            let list = try await saving { try await remote.createList(name: name) }
+            let list = try await saving { try await remote.createList(name: name, template: template) }
             snapshot.lists[list.id] = list
             persist()
             return list
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    /// Saves an edited copy of a list: its name, whether it's a template, and
+    /// a routine's rule and start time. Shows at once; rolls back if refused.
+    public func save(_ edited: TaskList) async {
+        guard let original = snapshot.lists[edited.id], original != edited else { return }
+        snapshot.lists[edited.id] = edited
+        do {
+            let latest = try await saving { try await remote.updateList(id: edited.id, from: original, to: edited) }
+            snapshot.lists[edited.id] = latest
+            persist()
+        } catch {
+            snapshot.lists[edited.id] = original
+            report(error)
+        }
+    }
+
+    /// Copies a template's open tasks onto `day`, with time blocks laid out
+    /// from `start` if given. Returns the copies, or `nil` on failure.
+    @discardableResult
+    public func apply(template id: String, on day: DueDate, at start: DueTime? = nil) async -> [TaskItem]? {
+        do {
+            let copies = try await saving { try await remote.applyTemplate(id: id, on: day, at: start) }
+            for task in copies { snapshot.tasks[task.id] = task }
+            persist()
+            return copies
         } catch {
             report(error)
             return nil
@@ -286,7 +316,8 @@ public final class TaskdeckStore {
 
     private func persist() {
         try? persistence.save(snapshot)
-        let tasks = Array(snapshot.tasks.values)
+        // Templates are outlines: their tasks never remind.
+        let tasks = snapshot.scheduledTasks
         if let reminders { Task { await reminders.reschedule(tasks) } }
     }
 

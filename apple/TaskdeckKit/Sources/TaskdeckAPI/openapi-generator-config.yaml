@@ -9,3 +9,4 @@ typeOverrides:
     # `null` that clears a field. These can.
     TaskPatch: TaskPatchBody
     BlockPatch: BlockPatchBody
+    ListPatch: ListPatchBody

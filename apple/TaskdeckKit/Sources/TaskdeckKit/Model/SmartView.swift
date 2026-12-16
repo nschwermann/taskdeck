@@ -10,6 +10,8 @@ public enum SmartView: Hashable, Sendable, Codable {
     case week
     /// Open tasks due after today.
     case upcoming
+    /// The hour-by-hour calendar of meetings, time blocks and timed tasks.
+    case calendar
     /// One list, in its own order.
     case list(String)
     /// One project's open tasks, across lists.
@@ -17,11 +19,13 @@ public enum SmartView: Hashable, Sendable, Codable {
     /// One category's open tasks, across lists.
     case category(String)
 
+    var isList: Bool { if case .list = self { true } else { false } }
+
     /// True for the views that pick tasks by due date, across every list.
     public var isByDate: Bool {
         switch self {
         case .today, .tomorrow, .week, .upcoming: true
-        case .list, .project, .category: false
+        case .calendar, .list, .project, .category: false
         }
     }
 
@@ -31,7 +35,7 @@ public enum SmartView: Hashable, Sendable, Codable {
         switch self {
         case .today, .week: today
         case .tomorrow: today.adding(days: 1, calendar: calendar)
-        case .upcoming, .list, .project, .category: nil
+        case .upcoming, .calendar, .list, .project, .category: nil
         }
     }
 }
@@ -61,7 +65,10 @@ extension Snapshot {
         calendar: Calendar = .current,
         locale: Locale = .current
     ) -> [TaskSection] {
-        let open = tasks.values.filter { !$0.isDone }
+        // A list view shows its own tasks, a template's included; every other
+        // view leaves templates out.
+        let candidates: [TaskItem] = if case .list = view { Array(tasks.values) } else { scheduledTasks }
+        let open = candidates.filter { !$0.isDone }
         var sections: [TaskSection]
         switch view {
         case .today:
@@ -81,6 +88,8 @@ extension Snapshot {
                 + Self.byDay(thisWeek, today: today, calendar: calendar, locale: locale)
         case .upcoming:
             sections = Self.byDay(open.filter { $0.dueDate.map { $0 > today } ?? false }, today: today, calendar: calendar, locale: locale)
+        case .calendar:
+            sections = []
         case .list(let listID):
             sections = [TaskSection(id: "open", title: "", tasks: outline(open.filter { $0.listID == listID }))]
         case .project(let projectID):
@@ -96,18 +105,20 @@ extension Snapshot {
 
     /// How many open tasks are due today or earlier: the Today badge.
     public func dueCount(today: DueDate) -> Int {
-        tasks.values.count { !$0.isDone && ($0.dueDate.map { $0 <= today } ?? false) }
+        scheduledTasks.count { !$0.isDone && ($0.dueDate.map { $0 <= today } ?? false) }
     }
 
     /// How many open tasks `view` holds on `today`.
     public func openCount(for view: SmartView, today: DueDate, calendar: Calendar = .current) -> Int {
         tasks.values.count { task in
             guard !task.isDone else { return false }
+            if case .list = view {} else if isTemplated(task) { return false }
             switch view {
             case .today: return task.dueDate.map { $0 <= today } ?? false
             case .tomorrow: return task.dueDate == today.adding(days: 1, calendar: calendar)
             case .week: return task.dueDate.map { $0 < today.adding(days: 7, calendar: calendar) } ?? false
             case .upcoming: return task.dueDate.map { $0 > today } ?? false
+            case .calendar: return false
             case .list(let id): return task.listID == id
             case .project(let id): return task.projectID == id
             case .category(let id): return task.categoryID == id
@@ -127,10 +138,10 @@ extension Snapshot {
     }
 
     private func completed(in view: SmartView) -> [TaskItem]? {
-        let done = tasks.values.filter(\.isDone)
+        let done = (view.isList ? Array(tasks.values) : scheduledTasks).filter(\.isDone)
         let matching: [TaskItem]
         switch view {
-        case .today, .tomorrow, .week, .upcoming: return nil
+        case .today, .tomorrow, .week, .upcoming, .calendar: return nil
         case .list(let id): matching = done.filter { $0.listID == id }
         case .project(let id): matching = done.filter { $0.projectID == id }
         case .category(let id): matching = done.filter { $0.categoryID == id }

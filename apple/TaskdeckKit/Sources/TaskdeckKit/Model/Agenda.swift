@@ -21,11 +21,13 @@ public struct CalendarEvent: Identifiable, Hashable, Sendable {
     public var isBusy: Bool
     /// The event in Google Calendar on the web.
     public var link: URL?
+    /// The video call to join it by, when it has one.
+    public var joinURL: URL?
 
     public init(
         eventID: String, calendarID: String = "me", calendarName: String = "", color: String? = nil, title: String,
         startDate: DueDate, startTime: DueTime? = nil, endDate: DueDate? = nil, endTime: DueTime? = nil,
-        isBusy: Bool = true, link: URL? = nil
+        isBusy: Bool = true, link: URL? = nil, joinURL: URL? = nil
     ) {
         self.eventID = eventID
         self.calendarID = calendarID
@@ -38,6 +40,7 @@ public struct CalendarEvent: Identifiable, Hashable, Sendable {
         self.endTime = endTime
         self.isBusy = isBusy
         self.link = link
+        self.joinURL = joinURL
     }
 
     public var isAllDay: Bool { startTime == nil }
@@ -212,7 +215,7 @@ public struct DayPlan: Identifiable, Hashable, Sendable {
 extension Snapshot {
     /// A plan for each of `count` days from `first`, empty days included.
     public func dayPlans(from first: DueDate, count: Int, agenda: Agenda?, calendar: Calendar = .current) -> [DayPlan] {
-        let due = Dictionary(grouping: tasks.values.filter { !$0.isDone && $0.dueDate != nil }) { $0.dueDate! }
+        let due = Dictionary(grouping: scheduledTasks.filter { !$0.isDone && $0.dueDate != nil }) { $0.dueDate! }
         return (0..<count).map { offset in
             let day = first.adding(days: offset, calendar: calendar)
             return DayPlan(day: day, schedule: agenda?.schedule(on: day) ?? [], tasks: (due[day] ?? []).sorted(by: Self.byDue))
@@ -221,12 +224,12 @@ extension Snapshot {
 
     /// Open tasks due before `today`, oldest first.
     public func overdue(today: DueDate) -> [TaskItem] {
-        tasks.values.filter { $0.isOverdue(today: today) }.sorted(by: Self.byDue)
+        scheduledTasks.filter { $0.isOverdue(today: today) }.sorted(by: Self.byDue)
     }
 
     /// Open tasks due on `day` or after, soonest first.
     public func due(from day: DueDate) -> [TaskItem] {
-        tasks.values.filter { !$0.isDone && ($0.dueDate.map { $0 >= day } ?? false) }.sorted(by: Self.byDue)
+        scheduledTasks.filter { !$0.isDone && ($0.dueDate.map { $0 >= day } ?? false) }.sorted(by: Self.byDue)
     }
 }
 

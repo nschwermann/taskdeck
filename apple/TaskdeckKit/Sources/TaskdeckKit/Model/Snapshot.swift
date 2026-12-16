@@ -44,9 +44,25 @@ public struct Snapshot: Codable, Sendable, Equatable {
         cursor = max(cursor, changes.cursor)
     }
 
-    /// Lists in display order.
+    /// Ordinary lists (not templates) in display order.
     public var sortedLists: [TaskList] {
-        lists.values.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+        lists.values.filter { !$0.isTemplate }.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+    }
+
+    /// Templates and routines in display order.
+    public var sortedTemplates: [TaskList] {
+        lists.values.filter(\.isTemplate).sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+    }
+
+    /// True for a task in a template, which is an outline to copy, never due itself.
+    public func isTemplated(_ task: TaskItem) -> Bool {
+        lists[task.listID]?.isTemplate ?? false
+    }
+
+    /// Every task outside templates: the ones that can be due, show by date
+    /// and remind.
+    public var scheduledTasks: [TaskItem] {
+        tasks.values.filter { !isTemplated($0) }
     }
 
     /// Unarchived projects, by name.

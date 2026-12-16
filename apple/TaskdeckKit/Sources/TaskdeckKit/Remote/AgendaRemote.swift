@@ -137,7 +137,8 @@ extension CalendarEvent {
             title: event.title, startDate: try serverDate(event.startDate), startTime: try event.startTime.map(serverTime),
             endDate: try serverDate(event.endDate), endTime: try event.endTime.map(serverTime), isBusy: event.busy,
             // Only ever a web page: never open another app because a server said so.
-            link: event.htmlLink.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
+            link: event.htmlLink.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil },
+            joinURL: event.joinUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
         )
     }
 }

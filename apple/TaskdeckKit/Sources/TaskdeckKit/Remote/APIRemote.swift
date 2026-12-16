@@ -45,6 +45,7 @@ public struct APIRemote: TaskdeckRemote {
             dueDate: draft.dueDate?.description,
             dueTime: draft.dueDate == nil ? nil : draft.dueTime?.description,
             listId: draft.listID,
+            minutes: draft.minutes.map(Int32.init),
             notes: draft.notes.isEmpty ? nil : draft.notes,
             parentId: draft.parentID,
             priority: draft.priority == 0 ? nil : Int32(draft.priority),
@@ -127,8 +128,39 @@ public struct APIRemote: TaskdeckRemote {
         }
     }
 
-    public func createList(name: String) async throws -> TaskList {
-        switch try await client.createList(body: .json(.init(name: name))) {
+    public func updateList(id: String, from old: TaskList, to new: TaskList) async throws -> TaskList {
+        let patch = ListPatchBody(
+            name: old.name == new.name ? nil : new.name,
+            template: old.isTemplate == new.isTemplate ? nil : new.isTemplate,
+            recurrence: old.recurrence == new.recurrence ? nil : new.recurrence.map(PatchField.set) ?? .clear,
+            startTime: old.startTime == new.startTime ? nil : new.startTime.map { .set($0.description) } ?? .clear
+        )
+        guard !patch.isEmpty else { return old }
+        switch try await client.updateList(path: .init(id: id), body: .json(patch)) {
+        case .ok(let response): return TaskList(try response.body.json)
+        case .unauthorized: throw RemoteError.unauthorized
+        case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .notFound(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .conflict(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .unprocessableContent(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
+        }
+    }
+
+    public func applyTemplate(id: String, on day: DueDate, at start: DueTime?) async throws -> [TaskItem] {
+        let body = Components.Schemas.ApplyTemplate(date: day.description, start: start?.description)
+        switch try await client.applyTemplate(path: .init(id: id), body: .json(body)) {
+        case .created(let response): return try response.body.json.tasks.map(TaskItem.init)
+        case .unauthorized: throw RemoteError.unauthorized
+        case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .notFound(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .unprocessableContent(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
+        }
+    }
+
+    public func createList(name: String, template: Bool) async throws -> TaskList {
+        switch try await client.createList(body: .json(.init(name: name, template: template ? true : nil))) {
         case .created(let response): return TaskList(try response.body.json)
         case .unauthorized: throw RemoteError.unauthorized
         case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
@@ -146,7 +178,10 @@ public struct APIRemote: TaskdeckRemote {
 
 extension TaskList {
     init(_ list: Components.Schemas.List) {
-        self.init(id: list.id, name: list.name, position: list.position)
+        self.init(
+            id: list.id, name: list.name, position: list.position, isTemplate: list.template, recurrence: list.recurrence,
+            startTime: list.startTime.flatMap(DueTime.init), nextRun: list.nextRun.flatMap(DueDate.init)
+        )
     }
 }
 
@@ -184,6 +219,8 @@ extension TaskItem {
             tags: task.tags,
             recurrence: task.recurrence,
             nextDueDate: try task.nextDueDate.map(Self.parse(DueDate.init)),
+            minutes: task.minutes.map(Int.init),
+            routineID: task.routineId,
             position: task.position,
             completedAt: task.completedAt,
             createdBy: task.createdBy,

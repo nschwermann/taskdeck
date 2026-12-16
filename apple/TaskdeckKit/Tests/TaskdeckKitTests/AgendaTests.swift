@@ -100,6 +100,8 @@ private actor FakeAgendaRemote: AgendaRemote {
     var failure: (any Error)?
     var delay: Duration = .zero
     private(set) var calls: [String] = []
+    /// Every draft created or sent as an update.
+    private(set) var drafts: [BlockDraft] = []
 
     func set(_ agenda: Agenda, after delay: Duration = .zero) { current = agenda; self.delay = delay }
     func fail(with error: (any Error)?) { failure = error }
@@ -118,10 +120,12 @@ private actor FakeAgendaRemote: AgendaRemote {
     func createBlock(_ draft: BlockDraft) throws {
         if let failure { throw failure }
         calls.append("create \(draft.title)")
+        drafts.append(draft)
     }
     func updateBlock(_ block: TimeBlock, to draft: BlockDraft) throws {
         if let failure { throw failure }
         calls.append("update \(block.id) \(draft.title)")
+        drafts.append(draft)
     }
     func deleteBlock(id: String) { calls.append("delete \(id)") }
     func skipBlock(id: String, on day: DueDate) { calls.append("skip \(id) \(day)") }
@@ -185,5 +189,95 @@ struct AgendaStoreTests {
 
         await remote.fail(with: RemoteError.unexpected(status: 500))
         await #expect(throws: RemoteError.self) { try await store.save(request) }
+    }
+
+    @Test func movingADayOfARepeatingBlockSkipsItAndMakesAOneOff() async throws {
+        let store = AgendaStore(remote: remote)
+        var gym = block("gym", "2026-12-11", "09:00", 60)
+        gym.repeats = true
+        await remote.set(Agenda(blocks: [gym]))
+        await store.load(now: noon)
+        try await store.move(gym, to: day("2026-12-12"), start: time("17:30"), minutes: 45)
+        #expect(await remote.calls.filter { !$0.hasPrefix("agenda") } == ["skip gym 2026-12-11", "create gym"])
+        let draft = try #require(await remote.drafts.last)
+        #expect(draft.date == day("2026-12-12") && draft.start == time("17:30") && draft.minutes == 45 && draft.recurrence == nil)
+    }
+
+    @Test func movingAOneOffBlockUpdatesItAndEndsByMidnight() async throws {
+        let store = AgendaStore(remote: remote)
+        let focus = block("focus", "2026-12-11", "09:00", 60)
+        try await store.move(focus, to: day("2026-12-11"), start: time("23:00"), minutes: 120)
+        let draft = try #require(await remote.drafts.last)
+        #expect(await remote.calls.contains("update focus focus"))
+        #expect(draft.start == time("23:00") && draft.minutes == 60, "cut short at midnight")
+    }
+
+    @Test func schedulingATaskShowsAtOnceThenAsksTheServer() async throws {
+        let store = AgendaStore(remote: remote)
+        await remote.set(Agenda(events: [event("lunch", "2026-12-10", "12:00", to: "13:00")]))
+        await store.load(now: noon)
+        try await store.schedule(task("report"), on: day("2026-12-10"), minutes: 30, now: noon)
+        let draft = try #require(await remote.drafts.last)
+        #expect(draft.taskID == "report" && draft.start == time("13:00") && draft.minutes == 30)
+    }
+
+    @Test func aWeekOutsideTheEightWeeksIsFetchedOnItsOwn() async {
+        let store = AgendaStore(remote: remote)
+        await store.load(now: noon)
+        let past = day("2026-12-06")...day("2026-12-12")
+        await store.show(past)
+        #expect(await remote.calls.last == "agenda 2026-12-06 2026-12-12")
+        #expect(store.agenda(for: past) != nil)
+        await store.show(day("2026-12-13")...day("2026-12-19"))
+        #expect(await remote.calls.last == "agenda 2026-12-06 2026-12-12", "inside the eight weeks: no extra fetch")
+    }
+}
+
+struct TimelineTests {
+    @Test func overlappingItemsShareColumnsAndOthersGetTheWholeWidth() {
+        let agenda = Agenda(
+            blocks: [block("focus", "2026-12-10", "09:00", 120), block("email", "2026-12-10", "13:00", 30)],
+            events: [
+                event("standup", "2026-12-10", "09:30", to: "10:00"),
+                event("review", "2026-12-10", "10:00", to: "11:30"),
+                event("holiday", "2026-12-10"),
+            ]
+        )
+        let timeline = DayTimeline(day: day("2026-12-10"), agenda: agenda, tasks: [])
+        let byTitle = Dictionary(uniqueKeysWithValues: timeline.placed.map { ($0.item.title, $0) })
+        #expect(timeline.allDay.map(\.title) == ["holiday"])
+        #expect(byTitle["focus"]?.column == 0 && byTitle["focus"]?.columns == 2)
+        #expect(byTitle["standup"]?.column == 1 && byTitle["review"]?.column == 1, "review reuses the column standup freed")
+        #expect(byTitle["email"]?.columns == 1)
+    }
+
+    @Test func tasksWithABlockThatDayOnlyShowAsTheBlock() {
+        let timed = task("call", due: "2026-12-10", time: "15:00")
+        let blocked = task("report", due: "2026-12-10")
+        let loose = task("groceries", due: "2026-12-10")
+        let agenda = Agenda(blocks: [block("report", "2026-12-10", "09:00", 60, task: blocked.id)])
+        let timeline = DayTimeline(day: day("2026-12-10"), agenda: agenda, tasks: [timed, blocked, loose])
+        #expect(timeline.unscheduled.map(\.title) == ["groceries"])
+        #expect(Set(timeline.placed.map(\.item.title)) == ["report", "call"])
+    }
+
+    @Test func snapsToQuarterHoursWithinTheDay() {
+        #expect(snap(67) == 60 && snap(68) == 75 && snap(-20) == 0 && snap(1500) == 1440)
+    }
+
+    @Test func aMeetingAboutToStartComesBeforeTheBlockUnderWay() {
+        let now = day("2026-12-10").at(time("09:50"))
+        let agenda = Agenda(
+            blocks: [block("focus", "2026-12-10", "09:00", 180)],
+            events: [event("review", "2026-12-10", "10:00", to: "11:00")]
+        )
+        let pick = NowNext.pick(agenda: agenda, tasks: [], now: now)
+        #expect(pick?.item.title == "review" && pick?.countdown(now: now) == "in 10 min")
+        let later = day("2026-12-10").at(time("10:30"))
+        #expect(NowNext.pick(agenda: agenda, tasks: [], now: later)?.item.title == "review")
+        let after = day("2026-12-10").at(time("11:15"))
+        let block = NowNext.pick(agenda: agenda, tasks: [], now: after)
+        #expect(block?.item.title == "focus" && block?.countdown(now: after) == "45 min left")
+        #expect(NowNext.pick(agenda: agenda, tasks: [], now: day("2026-12-10").at(time("08:30"))) == nil, "nothing within 15 minutes")
     }
 }

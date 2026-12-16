@@ -23,6 +23,8 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
     public var dueTime: PatchField<String>?
     public var remindAt: PatchField<Date>?
     public var remindBefore: PatchField<Int>?
+    /// The length estimate in minutes.
+    public var minutes: PatchField<Int>?
     public var priority: Int32?
     public var categoryId: PatchField<String>?
     public var projectId: PatchField<String>?
@@ -36,6 +38,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         dueTime: PatchField<String>? = nil,
         remindAt: PatchField<Date>? = nil,
         remindBefore: PatchField<Int>? = nil,
+        minutes: PatchField<Int>? = nil,
         priority: Int32? = nil,
         categoryId: PatchField<String>? = nil,
         projectId: PatchField<String>? = nil,
@@ -48,6 +51,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         self.dueTime = dueTime
         self.remindAt = remindAt
         self.remindBefore = remindBefore
+        self.minutes = minutes
         self.priority = priority
         self.categoryId = categoryId
         self.projectId = projectId
@@ -59,7 +63,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
     public var isEmpty: Bool { self == TaskPatchBody() }
 
     enum CodingKeys: String, CodingKey {
-        case title, notes, priority, tags, recurrence
+        case title, notes, priority, tags, recurrence, minutes
         case dueDate = "due_date"
         case dueTime = "due_time"
         case remindAt = "remind_at"
@@ -78,6 +82,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         try container.encode(dueTime, forKey: .dueTime)
         try container.encode(remindAt, forKey: .remindAt)
         try container.encode(remindBefore, forKey: .remindBefore)
+        try container.encode(minutes, forKey: .minutes)
         try container.encode(categoryId, forKey: .categoryId)
         try container.encode(projectId, forKey: .projectId)
         try container.encode(recurrence, forKey: .recurrence)
@@ -93,6 +98,7 @@ public struct TaskPatchBody: Codable, Hashable, Sendable {
         dueTime = try container.decodePatch(forKey: .dueTime)
         remindAt = try container.decodePatch(forKey: .remindAt)
         remindBefore = try container.decodePatch(forKey: .remindBefore)
+        minutes = try container.decodePatch(forKey: .minutes)
         categoryId = try container.decodePatch(forKey: .categoryId)
         projectId = try container.decodePatch(forKey: .projectId)
         recurrence = try container.decodePatch(forKey: .recurrence)

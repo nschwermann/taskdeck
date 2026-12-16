@@ -6,6 +6,8 @@ struct SidebarView: View {
     @Binding var selection: SmartView?
     @State private var addingList = false
     @State private var newListName = ""
+    @State private var addingTemplate = false
+    @State private var newTemplateName = ""
     #if os(iOS)
     @State private var showSettings = false
     #endif
@@ -17,10 +19,15 @@ struct SidebarView: View {
                     row(view, title: view.title, count: count(view))
                 }
                 row(.upcoming, title: "Upcoming", count: nil)
+                row(.calendar, title: "Calendar", count: nil)
             }
             Section("Lists") {
                 ForEach(store.snapshot.sortedLists) { list in
                     row(.list(list.id), title: list.name, count: count(.list(list.id)))
+                        .contextMenu {
+                            Button("Make Template") { setTemplate(list, true) }
+                                .disabled(store.snapshot.sortedLists.count < 2)
+                        }
                 }
                 if addingList {
                     TextField("New list", text: $newListName)
@@ -32,6 +39,36 @@ struct SidebarView: View {
                         }
                 } else {
                     Button { addingList = true } label: { Label("Add List", systemImage: "plus") }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section("Templates") {
+                ForEach(store.snapshot.sortedTemplates) { list in
+                    NavigationLink(value: SmartView.list(list.id)) {
+                        Label {
+                            Text(list.name)
+                        } icon: {
+                            Image(systemName: list.recurrence == nil ? "doc.on.doc" : "repeat").foregroundStyle(.purple)
+                        }
+                    }
+                    .draggable(DragPayload.template(list.id).text) { DragPreview(title: list.name) }
+                    .help(list.recurrence.map { "Routine: \($0). Drag onto the calendar to add it now too." } ?? "Drag onto the calendar or a day to copy its tasks there.")
+                    .contextMenu {
+                        Button("Add to Today") { Task { await store.apply(template: list.id, on: DueDate(.now)) } }
+                        Button("Make Regular List") { setTemplate(list, false) }
+                    }
+                }
+                if addingTemplate {
+                    TextField("New template", text: $newTemplateName)
+                        .onSubmit {
+                            let name = newTemplateName
+                            addingTemplate = false
+                            newTemplateName = ""
+                            Task { if let list = await store.addList(named: name, template: true) { selection = .list(list.id) } }
+                        }
+                } else {
+                    Button { addingTemplate = true } label: { Label("Add Template", systemImage: "plus") }
                         .buttonStyle(.borderless)
                         .foregroundStyle(.secondary)
                 }
@@ -78,6 +115,16 @@ struct SidebarView: View {
         #endif
     }
 
+    private func setTemplate(_ list: TaskList, _ isTemplate: Bool) {
+        var edited = list
+        edited.isTemplate = isTemplate
+        if !isTemplate {
+            edited.recurrence = nil
+            edited.startTime = nil
+        }
+        Task { await store.save(edited) }
+    }
+
     private func count(_ view: SmartView) -> Int {
         store.snapshot.openCount(for: view, today: DueDate(.now))
     }
@@ -91,5 +138,26 @@ struct SidebarView: View {
             }
             .badge(count ?? 0)
         }
+        .dropDestination(for: String.self) { items, _ in drop(items, on: view) }
+    }
+
+    /// A task dropped on Today or Tomorrow becomes due then; on a list, it
+    /// moves there; on a project or category, it joins it.
+    private func drop(_ items: [String], on view: SmartView) -> Bool {
+        guard case .task(let id)? = items.lazy.compactMap(DragPayload.init).first, var task = store.task(id) else { return false }
+        let today = DueDate(.now)
+        switch view {
+        case .today, .week: task.dueDate = today
+        case .tomorrow: task.dueDate = today.adding(days: 1)
+        case .list(let listID):
+            guard task.parentID == nil else { return false }
+            task.listID = listID
+        case .project(let projectID): task.projectID = projectID
+        case .category(let categoryID): task.categoryID = categoryID
+        case .upcoming, .calendar: return false
+        }
+        let edited = task
+        Task { await store.save(edited) }
+        return true
     }
 }

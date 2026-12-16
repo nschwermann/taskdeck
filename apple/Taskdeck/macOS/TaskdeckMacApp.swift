@@ -35,7 +35,8 @@ struct TaskdeckMacApp: App {
             MenuBarView()
                 .environment(model)
         } label: {
-            Image(systemName: "checklist")
+            MenuBarLabel()
+                .environment(model)
         }
         .menuBarExtraStyle(.window)
 

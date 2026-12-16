@@ -20,13 +20,29 @@ final class AppModel {
     private let credentials = CredentialStore()
     private static let log = Logger(subsystem: "Taskdeck", category: "app")
     private var syncLoop: Task<Void, Never>?
+    /// The time, refreshed every half minute, for countdowns in the menu bar.
+    private(set) var now = Date.now
+    private var clock: Task<Void, Never>?
 
     init() {
+        clock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                self?.now = .now
+            }
+        }
         if let saved = credentials.load() { open(saved) }
         // Siri or a shortcut added a task: show it now, not at the next sync.
         NotificationCenter.default.addObserver(forName: .taskdeckChangedElsewhere, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.syncNow() }
         }
+    }
+
+    /// A model over given stores, for previews; it never reads the Keychain.
+    init(previewing store: TaskdeckStore, agenda: AgendaStore, now: Date = .now) {
+        self.store = store
+        self.agenda = agenda
+        self.now = now
     }
 
     /// Checks the server and token, then signs in.
@@ -72,6 +88,9 @@ final class AppModel {
     func syncNow() async {
         guard let store else { return }
         await store.sync()
+        // The menu bar shows meetings too, so the agenda keeps up even with
+        // the window closed.
+        await agenda?.load()
         try? await UNUserNotificationCenter.current().setBadgeCount(store.snapshot.dueCount(today: DueDate(.now)))
     }
 

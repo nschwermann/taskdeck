@@ -14,7 +14,11 @@ struct TaskListView: View {
     var body: some View {
         let sections = store.sections(for: view, showCompleted: showCompleted)
         List(selection: $selection) {
-            QuickAddField(store: store, text: $quickAdd, focused: $quickAddFocused, prompt: "Add a task… (tomorrow at 3pm, every mon, !2, #tag)", list: targetList) { text, listID in
+            if let template {
+                TemplateHeader(list: template)
+                    .selectionDisabled()
+            }
+            QuickAddField(store: store, text: $quickAdd, focused: $quickAddFocused, prompt: template == nil ? "Add a task… (tomorrow at 3pm, every mon, !2, #tag)" : "Add a step… (at 9am, !2, #tag)", list: targetList) { text, listID in
                 Task { await store.quickAdd(text, listID: listID) }
             }
             ForEach(sections) { section in
@@ -30,7 +34,7 @@ struct TaskListView: View {
             }
         }
         .overlay {
-            if sections.isEmpty { ContentUnavailableView("No open tasks", systemImage: "checkmark.circle") }
+            if sections.isEmpty && template == nil { ContentUnavailableView("No open tasks", systemImage: "checkmark.circle") }
         }
         .navigationTitle(title)
         #if os(macOS)
@@ -54,6 +58,12 @@ struct TaskListView: View {
         if case .list = view { true } else { false }
     }
 
+    /// The list, when it's a template.
+    private var template: TaskList? {
+        guard case .list(let id) = view, let list = store.list(id), list.isTemplate else { return nil }
+        return list
+    }
+
     /// The list quick add files into: this list, or the default one.
     private var targetList: String? {
         if case .list(let id) = view { id } else { nil }
@@ -61,7 +71,7 @@ struct TaskListView: View {
 
     private var title: String {
         switch view {
-        case .today, .tomorrow, .week, .upcoming: view.title
+        case .today, .tomorrow, .week, .upcoming, .calendar: view.title
         case .list(let id): store.list(id)?.name ?? "List"
         case .project(let id): store.project(id)?.name ?? "Project"
         case .category(let id): store.category(id)?.name ?? "Category"

@@ -124,7 +124,9 @@ struct QuickAddField: View {
     }
 
     private var listMenu: some View {
-        let lists = store.snapshot.sortedLists
+        // A template's own view adds steps to the template.
+        let template = list.flatMap { store.list($0) }.flatMap { $0.isTemplate ? $0 : nil }
+        let lists = store.snapshot.sortedLists + (template.map { [$0] } ?? [])
         let current = pickedList ?? list ?? store.defaultList?.id
         return Menu {
             Picker("List", selection: Binding(get: { current }, set: { pickedList = $0 })) {

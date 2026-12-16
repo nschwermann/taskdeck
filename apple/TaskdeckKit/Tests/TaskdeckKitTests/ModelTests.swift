@@ -181,6 +181,37 @@ import Testing
         #expect(decoded.recurrence == nil && decoded.title == "a")
     }
 
+    @Test func aSavedListFromBeforeTemplatesStillLoads() throws {
+        let saved = #"{"id":"inbox","name":"Inbox","position":0}"#
+        let list = try JSONDecoder().decode(TaskList.self, from: Data(saved.utf8))
+        #expect(!list.isTemplate && list.recurrence == nil)
+        let routine = TaskList(id: "r", name: "Morning", position: 1, isTemplate: true, recurrence: "every weekday", startTime: DueTime("07:00"))
+        #expect(try JSONDecoder().decode(TaskList.self, from: JSONEncoder().encode(routine)) == routine)
+    }
+
+    @Test func templateTasksAreNeverDueRemindedOrCounted() {
+        let lists = [
+            TaskList(id: "inbox", name: "Inbox", position: 0),
+            TaskList(id: "morning", name: "Morning", position: 1, isTemplate: true),
+        ]
+        let today = day("2026-12-10")
+        let snapshot = snapshot([
+            task("stretch", list: "morning", due: "2026-12-10"),
+            task("call", due: "2026-12-10"),
+        ], lists: lists)
+        #expect(snapshot.sections(for: .today, today: today).flatMap(\.tasks).map(\.id) == ["call"])
+        #expect(snapshot.dueCount(today: today) == 1)
+        #expect(snapshot.sections(for: .list("morning"), today: today).flatMap(\.tasks).map(\.id) == ["stretch"])
+        #expect(snapshot.sortedLists.map(\.id) == ["inbox"] && snapshot.sortedTemplates.map(\.id) == ["morning"])
+        #expect(snapshot.scheduledTasks.map(\.id) == ["call"])
+    }
+
+    @Test func listPatchSendsNullToEndARoutine() throws {
+        let body = ListPatchBody(recurrence: .clear, startTime: .set("07:30"))
+        let json = try #require(String(data: JSONEncoder().encode(body), encoding: .utf8))
+        #expect(json.contains(#""recurrence":null"#) && json.contains(#""start_time":"07:30""#) && !json.contains("name"))
+    }
+
     @Test func patchEncodesNullForClearAndOmitsTheRest() throws {
         let body = TaskPatchBody(title: "x", dueDate: .clear, projectId: .set("p"))
         let json = try #require(String(data: JSONEncoder().encode(body), encoding: .utf8))

@@ -14,7 +14,12 @@ public protocol TaskdeckRemote: Sendable {
     func skipTask(id: String, occurrence: DueDate?) async throws -> TaskItem
     func reopenTask(id: String) async throws -> TaskItem
     func deleteTask(id: String) async throws
-    func createList(name: String) async throws -> TaskList
+    func createList(name: String, template: Bool) async throws -> TaskList
+    /// Sends what differs between two versions of a list.
+    func updateList(id: String, from old: TaskList, to new: TaskList) async throws -> TaskList
+    /// Copies a template's open tasks onto `day`, laying out time blocks from
+    /// `start` if given. Returns the copies.
+    func applyTemplate(id: String, on day: DueDate, at start: DueTime?) async throws -> [TaskItem]
 }
 
 /// A partial task update, opaque outside the Kit.

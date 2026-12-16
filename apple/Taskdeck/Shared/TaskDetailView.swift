@@ -7,6 +7,14 @@ struct TaskDetailView: View {
     @Environment(AgendaStore.self) private var agenda
     let taskID: String
     @Binding var selection: String?
+
+    static let lengths = [15, 30, 45, 60, 90, 120, 180, 240]
+
+    /// "45 min", "1 h", "1 h 30 min"
+    static func lengthLabel(_ minutes: Int) -> String {
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+    }
     @State private var draft: TaskItem?
     @State private var tagsText = ""
     @State private var newSubtask = ""
@@ -114,9 +122,20 @@ struct TaskDetailView: View {
             Picker("Priority", selection: task.priority) {
                 ForEach(0..<4) { Text(Priority.names[$0]).tag($0) }
             }
+            Picker("Length", selection: task.minutes) {
+                Text("None").tag(Int?.none)
+                ForEach(Self.lengths, id: \.self) { Text(Self.lengthLabel($0)).tag(Optional($0)) }
+                if let minutes = task.wrappedValue.minutes, !Self.lengths.contains(minutes) {
+                    Text(Self.lengthLabel(minutes)).tag(Optional(minutes))
+                }
+            }
+            .help("How long it should take: time set aside for it by dragging lasts this long")
             if task.wrappedValue.parentID == nil {
                 Picker("List", selection: task.listID) {
                     ForEach(store.snapshot.sortedLists) { Text($0.name).tag($0.id) }
+                    if let own = store.list(task.wrappedValue.listID), own.isTemplate {
+                        Text("\(own.name) (template)").tag(own.id)
+                    }
                 }
             }
             Picker("Project", selection: task.projectID) {
