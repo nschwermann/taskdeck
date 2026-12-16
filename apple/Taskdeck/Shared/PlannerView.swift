@@ -34,8 +34,9 @@ enum PlannerSettings {
     }
 }
 
-/// Plans a day with AI: asks for a plan, shows it, and on Apply sets the
-/// time aside and moves what didn't fit. Nothing changes until then.
+/// Plans a day with AI: asks for a plan, lays it out on the day to rework by
+/// hand, and on Apply sets the time aside and moves what didn't fit. Nothing
+/// changes until then.
 struct PlannerView: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
@@ -50,14 +51,15 @@ struct PlannerView: View {
     @State private var guidance = ""
     @State private var state = Phase.asking
     @State private var running: Task<Void, Never>?
-    @State private var skippedBlocks: Set<String> = []
-    @State private var skippedMoves: Set<String> = []
+    @State private var draft: PlanDraft?
+    /// The tasks the plan first placed or moved, kept in view if taken off.
+    @State private var proposed: Set<String> = []
     @State private var applying = false
 
     private enum Phase {
         case asking
         case planning
-        case planned(PlanProposal)
+        case planned
         case failed(String)
     }
 
@@ -65,26 +67,29 @@ struct PlannerView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch state {
-                    case .asking: ask
-                    case .planning: progress
-                    case .planned(let plan): proposal(plan)
-                    case .failed(let message):
-                        ask
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .textSelection(.enabled)
+            if case .planned = state, let draft {
+                PlanBoard(draft: Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }), fixed: fixedItems, earliest: earliest, unplanned: unplanned(draft))
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        switch state {
+                        case .asking, .planned: ask
+                        case .planning: progress
+                        case .failed(let message):
+                            ask
+                            Label(message, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                        }
                     }
+                    .padding(22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(22)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
             footer
         }
-        .frame(width: 620, height: 640)
+        .frame(width: isPlanned ? 960 : 620, height: isPlanned ? 740 : 560)
         .background(Theme.canvas)
         .onDisappear { running?.cancel() }
     }
@@ -152,135 +157,43 @@ struct PlannerView: View {
         .padding(.top, 120)
     }
 
-    private func proposal(_ plan: PlanProposal) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if !plan.summary.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "sparkles").foregroundStyle(.tint)
-                    Text(plan.summary).textSelection(.enabled)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            if plan.blocks.isEmpty && plan.deferrals.isEmpty {
-                Text("Nothing to change: the day is full, or there's nothing to fit in.")
-                    .foregroundStyle(.secondary)
-            }
-            if !plan.blocks.isEmpty {
-                Text("Time blocks").font(Theme.sectionTitle)
-                VStack(spacing: 6) {
-                    ForEach(mergedTimeline(plan)) { entry in
-                        switch entry {
-                        case .fixed(let time, let title): fixedRow(time: time, title: title)
-                        case .proposed(let block): blockRow(block)
-                        }
-                    }
-                }
-            }
-            if !plan.deferrals.isEmpty {
-                Text("Move to another day").font(Theme.sectionTitle).padding(.top, 4)
-                VStack(spacing: 6) {
-                    ForEach(plan.deferrals) { moveRow($0) }
-                }
-            }
-        }
-    }
-
-    private enum Entry: Identifiable {
-        case fixed(String, String)
-        case proposed(PlanProposal.Block)
-
-        var id: String {
-            switch self {
-            case .fixed(let time, let title): "fixed/\(time)/\(title)"
-            case .proposed(let block): "block/\(block.id)"
-            }
-        }
-
-        var minute: Int {
-            switch self {
-            case .fixed(let time, _): DueTime(String(time.prefix(5)))?.minuteOfDay ?? 0
-            case .proposed(let block): block.start.minuteOfDay
-            }
-        }
-    }
-
-    /// The proposed blocks among the meetings and blocks already on the day.
-    private func mergedTimeline(_ plan: PlanProposal) -> [Entry] {
+    /// What's already on the day: meetings, and blocks set aside before.
+    private var fixedItems: [PlanFixed] {
         let shown = agenda.agenda(for: day...day)
-        let events: [Entry] = (shown?.events ?? []).filter { $0.isBusy && !$0.isAllDay && $0.minutes(on: day) != nil }.compactMap { event in
-            guard let start = event.startTime, let end = event.endTime else { return nil }
-            return .fixed("\(start)–\(end)", event.title)
+        let events = (shown?.events ?? []).filter { !$0.isAllDay }.compactMap { event in
+            event.minutes(on: day).map { PlanFixed(id: "event/\(event.id)", range: $0, title: event.title, isBusy: event.isBusy) }
         }
-        let blocks: [Entry] = (shown?.blocks ?? []).filter { $0.date == day }.map { block in
-            .fixed("\(block.start)–\(DueTime(minuteOfDay: block.range.upperBound).map(\.description) ?? "24:00")", block.title)
+        let blocks = (shown?.blocks ?? []).filter { $0.date == day }.map { block in
+            PlanFixed(id: "block/\(block.id)", range: block.range, title: block.title, isBusy: true)
         }
-        return (events + blocks + plan.blocks.map(Entry.proposed)).sorted { $0.minute < $1.minute }
+        return events + blocks
     }
 
-    private func fixedRow(time: String, title: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "lock.fill").font(.caption).foregroundStyle(.tertiary).frame(width: 18)
-            Text(time).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).frame(width: 92, alignment: .leading)
-            Text(title).foregroundStyle(.secondary).lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+    /// Nothing is planned before now on today.
+    private var earliest: Int {
+        day == DueDate(.now) ? DueTime(.now).minuteOfDay : 0
     }
 
-    private func blockRow(_ block: PlanProposal.Block) -> some View {
-        let on = !skippedBlocks.contains(block.id)
-        let task = block.taskID.flatMap(store.task)
-        return HStack(alignment: .top, spacing: 10) {
-            Toggle("Include", isOn: Binding(get: { on }, set: { if $0 { skippedBlocks.remove(block.id) } else { skippedBlocks.insert(block.id) } }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .frame(width: 18)
-            Text("\(block.start)–\(block.end?.description ?? "24:00")")
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.tint)
-                .frame(width: 92, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(task?.title ?? block.title ?? "Block").font(.system(size: 13, weight: .medium))
-                    if task == nil {
-                        Text("new block").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Theme.raised, in: Capsule())
-                    }
-                }
-                if let reason = block.reason, !reason.isEmpty {
-                    Text(reason).font(.caption).foregroundStyle(.secondary)
-                }
+    /// Tasks due by the day, or first in the plan, that have no time on it.
+    private func unplanned(_ draft: PlanDraft) -> [TaskItem] {
+        let snapshot = store.snapshot
+        let blocked = Set((agenda.agenda(for: day...day)?.blocks ?? []).filter { $0.date == day }.compactMap(\.taskID))
+        let due = snapshot.scheduledTasks.filter { $0.dueDate.map { $0 <= day } ?? false }.map(\.id)
+        let ids = Set(due).union(proposed).subtracting(draft.taskIDs).subtracting(blocked)
+        let tasks = ids.compactMap { snapshot.tasks[$0] }.filter { !$0.isDone && $0.parentID == nil && !snapshot.isTemplated($0) }
+        return Array(tasks.sorted { a, b in
+            if a.dueDate != b.dueDate {
+                guard let first = a.dueDate else { return false }
+                guard let second = b.dueDate else { return true }
+                return first < second
             }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .card(cornerRadius: 10, fill: on ? Theme.surface : .clear)
-        .opacity(on ? 1 : 0.55)
+            if a.priority != b.priority { return a.priority > b.priority }
+            return a.title.localizedStandardCompare(b.title) == .orderedAscending
+        }.prefix(30))
     }
 
-    private func moveRow(_ move: PlanProposal.Deferral) -> some View {
-        let on = !skippedMoves.contains(move.id)
-        return HStack(alignment: .top, spacing: 10) {
-            Toggle("Include", isOn: Binding(get: { on }, set: { if $0 { skippedMoves.remove(move.id) } else { skippedMoves.insert(move.id) } }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .frame(width: 18)
-            Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary).frame(width: 18)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(store.task(move.taskID)?.title ?? "Task").font(.system(size: 13, weight: .medium))
-                Text("To \(move.toDate.label())" + (move.reason.map { " · \($0)" } ?? ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .card(cornerRadius: 10, fill: on ? Theme.surface : .clear)
-        .opacity(on ? 1 : 0.55)
+    private var clashCount: Int {
+        draft?.clashes(with: fixedItems.filter(\.isBusy).map { ($0.range, $0.title) }).count ?? 0
     }
 
     private var footer: some View {
@@ -298,10 +211,16 @@ struct PlannerView: View {
                     running?.cancel()
                     state = .asking
                 }
-            case .planned(let plan):
+            case .planned:
                 Button("Start Over") { state = .asking }
-                let count = chosenCount(plan)
-                Button { apply(plan) } label: {
+                if clashCount > 0 {
+                    Label(clashCount == 1 ? "1 block overlaps" : "\(clashCount) blocks overlap", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .padding(.leading, 8)
+                }
+                let count = draft?.chosenCount ?? 0
+                Button(action: apply) {
                     if applying { ProgressView().controlSize(.small) } else { Text(count == 0 ? "Apply" : "Apply \(count) Changes") }
                 }
                 .buttonStyle(PillButtonStyle(prominent: true))
@@ -324,14 +243,12 @@ struct PlannerView: View {
         return ["Today", "Tomorrow"].contains(label) ? label.lowercased() : label
     }
 
-    private func chosenCount(_ plan: PlanProposal) -> Int {
-        plan.blocks.count { !skippedBlocks.contains($0.id) } + plan.deferrals.count { !skippedMoves.contains($0.id) }
+    private var isPlanned: Bool {
+        if case .planned = state { draft != nil } else { false }
     }
 
     private func plan() {
         state = .planning
-        skippedBlocks = []
-        skippedMoves = []
         let snapshot = store.snapshot
         let shown = agenda.agenda(for: day...day)
         let brief = PlanBrief(day: day, snapshot: snapshot, agenda: shown, guidance: guidance)
@@ -355,7 +272,10 @@ struct PlannerView: View {
                     #endif
                 }
                 try Task.checkCancellation()
-                state = .planned(raw.validated(for: day, snapshot: store.snapshot, agenda: agenda.agenda(for: day...day)))
+                let plan = raw.validated(for: day, snapshot: store.snapshot, agenda: agenda.agenda(for: day...day))
+                proposed = Set(plan.blocks.compactMap(\.taskID)).union(plan.deferrals.map(\.taskID))
+                draft = PlanDraft(plan, day: day)
+                state = .planned
             } catch is CancellationError {
                 return
             } catch {
@@ -369,27 +289,29 @@ struct PlannerView: View {
         var errorDescription: String? { "Sign in to a Taskdeck server to plan with it, or pick Claude Code on this Mac." }
     }
 
-    private func apply(_ plan: PlanProposal) {
+    private func apply() {
+        guard let chosen = draft?.chosen else { return }
         applying = true
         Task {
-            for block in plan.blocks where !skippedBlocks.contains(block.id) {
+            for block in chosen.blocks {
                 do {
                     if let id = block.taskID, var task = store.task(id) {
                         if task.dueDate.map({ $0 < day }) ?? true {
                             task.dueDate = day
                             await store.save(task)
                         }
-                        try await agenda.schedule(task, on: day, at: block.start, minutes: block.minutes)
+                        try await agenda.schedule(task, on: day, at: block.startTime, minutes: block.minutes)
                     } else if let title = block.title {
-                        try await agenda.save(BlockRequest(block: nil, occurrence: nil, draft: BlockDraft(title: title, date: day, start: block.start, minutes: block.minutes)))
+                        try await agenda.save(BlockRequest(block: nil, occurrence: nil, draft: BlockDraft(title: title, date: day, start: block.startTime, minutes: block.minutes)))
                     }
                 } catch {
                     store.banner = error.localizedDescription
                 }
             }
-            for move in plan.deferrals where !skippedMoves.contains(move.id) {
+            for move in chosen.moves {
                 guard var task = store.task(move.taskID) else { continue }
                 task.dueDate = move.toDate
+                if move.toDate == nil { task.dueTime = nil }
                 await store.save(task)
             }
             applying = false
