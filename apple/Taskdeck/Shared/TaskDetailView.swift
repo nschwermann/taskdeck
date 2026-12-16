@@ -1,12 +1,13 @@
 import SwiftUI
 import TaskdeckKit
 
-/// Edits one task. Changes save shortly after you stop typing, and when you leave.
+/// Edits one task, in the modal. Changes save shortly after you stop typing,
+/// and when it closes.
 struct TaskDetailView: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
     let taskID: String
-    @Binding var selection: String?
+    let close: () -> Void
 
     static let lengths = [15, 30, 45, 60, 90, 120, 180, 240]
 
@@ -25,19 +26,37 @@ struct TaskDetailView: View {
     /// True while the Repeat picker shows the free-text rule field.
     @State private var customRepeat = false
     @State private var customRule = ""
+    @FocusState private var subtaskFocused: Bool
 
     var body: some View {
-        Form {
+        Group {
             if let binding = Binding($draft) {
-                fields(binding)
+                #if os(macOS)
+                VStack(spacing: 0) {
+                    bar(binding)
+                    HStack(spacing: 0) {
+                        ScrollView { main(binding).padding(24) }
+                            .frame(maxWidth: .infinity)
+                        Rectangle().fill(Theme.hairline).frame(width: 1)
+                        Form { side(binding) }
+                            .formStyle(.grouped)
+                            .scrollContentBackground(.hidden)
+                            .background(Theme.sidebar)
+                            .frame(width: 310)
+                    }
+                }
+                #else
+                Form { fields(binding) }
+                    .formStyle(.grouped)
+                    .navigationTitle(binding.wrappedValue.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done", action: close) }
+                #endif
+            } else {
+                // Something for onAppear to load the task from.
+                Color.clear.frame(width: 1, height: 1)
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle(draft?.title ?? "Task")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .syncStatusToolbar()
         .onAppear(perform: load)
         .onChange(of: store.task(taskID)) { _, latest in
             // Take the server's version unless this view holds unsaved edits.
@@ -59,6 +78,139 @@ struct TaskDetailView: View {
         }
     }
 
+    // MARK: Mac layout
+
+    /// Where the task lives, and what can be done to it.
+    private func bar(_ task: Binding<TaskItem>) -> some View {
+        let item = task.wrappedValue
+        return ModalBar(close: close) {
+            HStack(spacing: 5) {
+                if let parent = item.parentID.flatMap(store.task) {
+                    Image(systemName: "arrow.turn.left.up")
+                    Text(parent.title).lineLimit(1)
+                } else if let list = store.list(item.listID) {
+                    Image(systemName: list.isTemplate ? "doc.on.doc" : "tray")
+                    Text(list.name).lineLimit(1)
+                }
+                if let project = store.project(item.projectID) {
+                    Text("/")
+                    Circle().fill(project.color.color).frame(width: 7, height: 7)
+                    Text(project.name).lineLimit(1)
+                }
+            }
+        } actions: {
+            if !item.isDone {
+                Button { agenda.newBlock(on: item.dueDate, for: item) } label: { Label("Set Time Aside", systemImage: "calendar.badge.plus") }
+                    .help("Set time aside")
+            }
+            Menu {
+                if item.recurrence != nil && !item.isDone {
+                    Button("Skip This One") { Task { await store.skip(taskID) } }
+                }
+                Button(item.isDone ? "Mark as Open" : "Mark as Done") { task.wrappedValue.isDone.toggle() }
+                Divider()
+                Button("Delete Task", role: .destructive) {
+                    close()
+                    Task { await store.delete(taskID) }
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("More")
+        }
+    }
+
+    /// The title, notes and subtasks.
+    private func main(_ task: Binding<TaskItem>) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                TaskCheckbox(isDone: task.wrappedValue.isDone, priority: task.wrappedValue.priority, size: 20) {
+                    if task.wrappedValue.recurrence != nil && !task.wrappedValue.isDone {
+                        Task { await store.setDone(taskID, true) }
+                    } else {
+                        task.wrappedValue.isDone.toggle()
+                    }
+                }
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
+                TextField("Task name", text: task.title, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 20, weight: .semibold))
+                    .strikethrough(task.wrappedValue.isDone)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: "text.alignleft").foregroundStyle(.tertiary).frame(width: 20)
+                TextField("Notes", text: task.notes, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(3...30)
+                    .foregroundStyle(.primary.opacity(0.85))
+            }
+            if task.wrappedValue.parentID == nil { subtasks }
+            Spacer(minLength: 20)
+            Text("Created by \(task.wrappedValue.createdBy) · \(task.wrappedValue.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var subtasks: some View {
+        let children = store.snapshot.subtasks(of: taskID, includeDone: true)
+        let done = children.count { $0.isDone }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Sub-tasks").font(Theme.sectionTitle)
+                if !children.isEmpty { Text("\(done)/\(children.count)").font(Theme.sectionTitle).foregroundStyle(.secondary) }
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            ForEach(children) { subtask in
+                HStack(spacing: 10) {
+                    TaskCheckbox(isDone: subtask.isDone, priority: subtask.priority, size: 16) {
+                        Task { await store.setDone(subtask.id, !subtask.isDone) }
+                    }
+                    Text(subtask.title)
+                        .strikethrough(subtask.isDone)
+                        .foregroundStyle(subtask.isDone ? .secondary : .primary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 7)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+                .contextMenu {
+                    Button("Delete", role: .destructive) { Task { await store.delete(subtask.id) } }
+                }
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "plus").foregroundStyle(.tint).frame(width: 16)
+                TextField("Add sub-task", text: $newSubtask)
+                    .textFieldStyle(.plain)
+                    .focused($subtaskFocused)
+                    .onSubmit(addSubtask)
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func addSubtask() {
+        let title = newSubtask.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return }
+        var draft = TaskDraft(title: title)
+        draft.parentID = taskID
+        newSubtask = ""
+        subtaskFocused = true
+        Task { await store.add(draft) }
+    }
+
+    /// Dates, repeats, reminders and the rest, down the side.
+    @ViewBuilder
+    private func side(_ task: Binding<TaskItem>) -> some View {
+        whenSection(task)
+        timeAsideSection(task)
+        detailsSection(task)
+    }
+
+    /// The whole task as one form, on iPhone.
     @ViewBuilder
     private func fields(_ task: Binding<TaskItem>) -> some View {
         Section {
@@ -67,7 +219,44 @@ struct TaskDetailView: View {
             TextField("Notes", text: task.notes, axis: .vertical)
                 .lineLimit(3...12)
         }
+        whenSection(task)
+        timeAsideSection(task)
+        detailsSection(task)
+        if task.wrappedValue.parentID == nil {
+            Section("Subtasks") {
+                ForEach(store.snapshot.subtasks(of: taskID, includeDone: true)) { subtask in
+                    TaskRow(task: subtask)
+                }
+                TextField("Add a subtask", text: $newSubtask)
+                    .onSubmit {
+                        var draft = TaskDraft(title: newSubtask)
+                        draft.parentID = taskID
+                        newSubtask = ""
+                        Task { await store.add(draft) }
+                    }
+            }
+        }
 
+        Section {
+            if task.wrappedValue.recurrence != nil && !task.wrappedValue.isDone {
+                Button("Mark as Done") { Task { await store.setDone(taskID, true) } }
+                Button("Skip This One") { Task { await store.skip(taskID) } }
+            } else {
+                Button(task.wrappedValue.isDone ? "Mark as Open" : "Mark as Done") {
+                    task.wrappedValue.isDone.toggle()
+                }
+            }
+            Button("Delete Task", role: .destructive) {
+                close()
+                Task { await store.delete(taskID) }
+            }
+        } footer: {
+            Text("Created by \(task.wrappedValue.createdBy) · \(task.wrappedValue.createdAt.formatted(date: .abbreviated, time: .shortened))")
+        }
+    }
+
+    @ViewBuilder
+    private func whenSection(_ task: Binding<TaskItem>) -> some View {
         Section("When") {
             Toggle("Due date", isOn: Binding(
                 get: { task.wrappedValue.dueDate != nil },
@@ -105,6 +294,10 @@ struct TaskDetailView: View {
             reminderPicker(task)
         }
 
+    }
+
+    @ViewBuilder
+    private func timeAsideSection(_ task: Binding<TaskItem>) -> some View {
         if !task.wrappedValue.isDone {
             Section("Time Set Aside") {
                 let blocks = agenda.blocks(for: taskID)
@@ -118,6 +311,10 @@ struct TaskDetailView: View {
             }
         }
 
+    }
+
+    @ViewBuilder
+    private func detailsSection(_ task: Binding<TaskItem>) -> some View {
         Section("Details") {
             Picker("Priority", selection: task.priority) {
                 ForEach(0..<4) { Text(Priority.names[$0]).tag($0) }
@@ -155,37 +352,6 @@ struct TaskDetailView: View {
                 #endif
         }
 
-        if task.wrappedValue.parentID == nil {
-            Section("Subtasks") {
-                ForEach(store.snapshot.subtasks(of: taskID, includeDone: true)) { subtask in
-                    TaskRow(task: subtask)
-                }
-                TextField("Add a subtask", text: $newSubtask)
-                    .onSubmit {
-                        var draft = TaskDraft(title: newSubtask)
-                        draft.parentID = taskID
-                        newSubtask = ""
-                        Task { await store.add(draft) }
-                    }
-            }
-        }
-
-        Section {
-            if task.wrappedValue.recurrence != nil && !task.wrappedValue.isDone {
-                Button("Mark as Done") { Task { await store.setDone(taskID, true) } }
-                Button("Skip This One") { Task { await store.skip(taskID) } }
-            } else {
-                Button(task.wrappedValue.isDone ? "Mark as Open" : "Mark as Done") {
-                    task.wrappedValue.isDone.toggle()
-                }
-            }
-            Button("Delete Task", role: .destructive) {
-                selection = nil
-                Task { await store.delete(taskID) }
-            }
-        } footer: {
-            Text("Created by \(task.wrappedValue.createdBy) · \(task.wrappedValue.createdAt.formatted(date: .abbreviated, time: .shortened))")
-        }
     }
 
     @ViewBuilder

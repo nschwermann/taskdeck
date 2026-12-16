@@ -2,70 +2,78 @@ import SwiftUI
 import TaskdeckKit
 
 /// The views by date: Today, Tomorrow, This Week and Upcoming. Each day shows
-/// its meetings and time blocks, then the tasks due. Upcoming adds a week
-/// strip to jump around with, and This Week and Upcoming can add a task to
-/// any day.
+/// its meetings and time blocks in a card, then the tasks due. Upcoming adds
+/// a week strip to jump around with, and the views with several days can add
+/// a task to any of them. Today and Tomorrow can be planned with AI.
 struct DayListView: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
     let view: SmartView
-    @Binding var selection: String?
     @FocusState private var quickAddFocused: Bool
-    @State private var quickAdd = ""
     /// Days whose schedule is folded away.
     @State private var folded: Set<DueDate> = []
+    @State private var overdueFolded = false
     /// The day whose Add Task row is a text field.
     @State private var adding: DueDate?
     /// The day last picked in the week strip.
     @State private var picked: DueDate?
     @State private var jumping: Task<Void, Never>?
+    @State private var planning: PlanRequest?
 
     var body: some View {
         let today = DueDate(.now)
         let plans = store.snapshot.dayPlans(from: first(today), count: dayCount, agenda: agenda.agenda)
         ScrollViewReader { proxy in
-            List(selection: $selection) {
-                QuickAddField(store: store, text: $quickAdd, focused: $quickAddFocused, prompt: prompt) { text, listID in
-                    Task { await store.quickAdd(text, listID: listID, defaultDue: view.defaultDue(today: today)) }
-                }
-                .selectionDisabled()
-                if let problem = agenda.error ?? agenda.agenda?.calendarError {
-                    Label(problem, systemImage: "calendar.badge.exclamationmark")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .selectionDisabled()
-                }
-                if view != .tomorrow { overdue(today) }
-                ForEach(plans) { plan in
-                    Section {
-                        ForEach(rows(for: plan)) { row in content(row, plan, today: today) }
+            PageScroll {
+                PageHeader(symbol: view.symbol, title: view.title, subtitle: subtitle(today)) {
+                    if view == .today || view == .tomorrow {
+                        Button { planning = PlanRequest(day: first(today)) } label: {
+                            Label("Plan my day", systemImage: "sparkles")
+                        }
+                        .buttonStyle(PillButtonStyle(prominent: true))
+                        .help("Let AI lay out the day around your meetings")
                     }
                 }
-                if view == .upcoming { later(today) }
-            }
-            #if os(iOS)
-            .listSectionSpacing(.compact)
-            #endif
-            .safeAreaInset(edge: .top, spacing: 0) {
+                .padding(.bottom, view == .upcoming ? 8 : 14)
                 if view == .upcoming {
                     WeekStrip(today: today, days: dayCount, marked: marked(plans), picked: picked) { day in
                         picked = day
                         jump(to: day, proxy)
                     }
+                    .padding(.bottom, 8)
                 }
+                QuickAddCard(prompt: prompt, defaultDue: view.defaultDue(today: today), focused: $quickAddFocused)
+                    .padding(.bottom, 4)
+                if let problem = agenda.error ?? agenda.agenda?.calendarError {
+                    Label(problem, systemImage: "calendar.badge.exclamationmark")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .padding(.top, 8)
+                }
+                if view != .tomorrow { overdue(today) }
+                ForEach(plans) { plan in
+                    ForEach(rows(for: plan)) { row in content(row, plan, today: today) }
+                }
+                if view == .upcoming { later(today) }
             }
         }
         .navigationTitle(view.title)
-        #if os(macOS)
-        .navigationSplitViewColumnWidth(min: 300, ideal: 400)
-        .taskKeys(selection: selection)
-        #endif
+        .hidesWindowTitle()
         .refreshable {
             await store.sync()
             await agenda.load()
         }
         .syncStatusToolbar()
         .focusedSceneValue(\.newTaskAction) { quickAddFocused = true }
+        .sheet(item: $planning) { PlannerView(day: $0.day) }
+    }
+
+    private func subtitle(_ today: DueDate) -> String? {
+        switch view {
+        case .today: today.startOfDay().formatted(.dateTime.weekday(.wide).month(.wide).day())
+        case .tomorrow: today.adding(days: 1).startOfDay().formatted(.dateTime.weekday(.wide).month(.wide).day())
+        default: nil
+        }
     }
 
     /// Scrolls to a day. The list only guesses the height of rows it hasn't
@@ -133,7 +141,7 @@ struct DayListView: View {
     }
 
     private func rows(for plan: DayPlan) -> [DayRow] {
-        [.header(plan.day)]
+        (hasManyDays ? [.header(plan.day)] : [])
             + (plan.schedule.isEmpty ? [] : [.schedule(plan.day)])
             + plan.tasks.map(DayRow.task)
             + (hasManyDays ? [.add(plan.day)] : [])
@@ -150,21 +158,21 @@ struct DayListView: View {
                     Task { await store.save(task) }
                     return true
                 }
-                .selectionDisabled()
-                .listRowSeparator(.hidden)
+                .id(row.id)
         case .schedule(let day):
             ScheduleBox(items: plan.schedule, isFolded: Binding(
                 get: { folded.contains(day) },
                 set: { if $0 { folded.insert(day) } else { folded.remove(day) } }
             ))
-            .selectionDisabled()
-            .listRowSeparator(.hidden)
+            .padding(.vertical, 8)
+            .id(row.id)
         case .task(let task):
             TaskListRow(task: task, showList: true)
+                .id(row.id)
         case .add(let day):
             AddTaskRow(day: day, isAdding: Binding(get: { adding == day }, set: { adding = $0 ? day : nil }))
-                .selectionDisabled()
-                .listRowSeparator(.hidden)
+                .padding(.bottom, 10)
+                .id(row.id)
         }
     }
 
@@ -172,10 +180,35 @@ struct DayListView: View {
     private func overdue(_ today: DueDate) -> some View {
         let tasks = store.snapshot.overdue(today: today)
         if !tasks.isEmpty {
-            Section {
+            SectionHeader(title: "Overdue", detail: "\(tasks.count)", tint: Theme.alert, isFolded: $overdueFolded) {
+                Menu {
+                    Button("Today") { move(tasks, to: today) }
+                    Button("Tomorrow") { move(tasks, to: today.adding(days: 1)) }
+                    Button("Next Week") { move(tasks, to: today.adding(days: 7)) }
+                } label: {
+                    Text("Reschedule").font(Theme.sectionTitle)
+                }
+                .menuStyle(.button)
+                .buttonStyle(AccentLinkStyle())
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Move every overdue task")
+            }
+            if !overdueFolded {
                 ForEach(tasks) { TaskListRow(task: $0, showList: true) }
-            } header: {
-                Text("Overdue").foregroundStyle(.red)
+            }
+            if !hasManyDays {
+                SectionHeader(title: view.title, detail: today.startOfDay().formatted(.dateTime.month(.abbreviated).day()))
+            }
+        }
+    }
+
+    /// Moves tasks to a day, keeping their times.
+    private func move(_ tasks: [TaskItem], to day: DueDate) {
+        Task {
+            for var task in tasks {
+                task.dueDate = day
+                await store.save(task)
             }
         }
     }
@@ -185,48 +218,45 @@ struct DayListView: View {
     private func later(_ today: DueDate) -> some View {
         let tasks = store.snapshot.due(from: today.adding(days: dayCount))
         if !tasks.isEmpty {
-            Section("Later") {
-                ForEach(tasks) { TaskListRow(task: $0, showList: true) }
-            }
+            SectionHeader(title: "Later", detail: "\(tasks.count)")
+            ForEach(tasks) { TaskListRow(task: $0, showList: true) }
         }
     }
 }
 
-/// "Tomorrow · Fri, Dec 11", and a button to set time aside that day.
+/// Something to plan: a day.
+struct PlanRequest: Identifiable {
+    let day: DueDate
+    var id: DueDate { day }
+}
+
+/// "Dec 16 · Today · Wednesday" over a hairline, and a button to set time
+/// aside that day.
 private struct DayHeader: View {
     let day: DueDate
     let today: DueDate
     let newBlock: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).font(.headline).foregroundStyle(day == today ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-            Text(date).font(.subheadline).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
+        SectionHeader(title: title, tint: day == today ? .accentColor : .primary) {
             Button(action: newBlock) {
                 Label("Set Time Aside", systemImage: "calendar.badge.plus").labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
             .help("Set time aside")
         }
-        .padding(.top, 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isHeader)
+        .padding(.top, 12)
     }
 
     private var title: String {
-        if day == today { return "Today" }
-        if day == today.adding(days: 1) { return "Tomorrow" }
-        return day.startOfDay().formatted(.dateTime.weekday(.wide))
-    }
-
-    private var date: String {
-        let date = day.startOfDay()
-        let named = day == today || day == today.adding(days: 1)
         var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
-        if named { style = style.weekday(.abbreviated) }
         if day.year != today.year { style = style.year() }
-        return date.formatted(style)
+        let date = day.startOfDay().formatted(style)
+        let weekday = day.startOfDay().formatted(.dateTime.weekday(.wide))
+        if day == today { return "\(date) · Today · \(weekday)" }
+        if day == today.adding(days: 1) { return "\(date) · Tomorrow · \(weekday)" }
+        return "\(date) · \(weekday)"
     }
 }
 
@@ -256,9 +286,14 @@ private struct AddTaskRow: View {
             #endif
         } else {
             Button { isAdding = true } label: {
-                Label("Add task", systemImage: "plus").foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Image(systemName: "plus.circle").font(.system(size: 17))
+                    Text("Add task").font(Theme.rowTitle)
+                }
+                .foregroundStyle(.tint)
+                .padding(.vertical, 6)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(AccentLinkStyle())
             .accessibilityLabel("Add a task for \(dayName)")
         }
     }

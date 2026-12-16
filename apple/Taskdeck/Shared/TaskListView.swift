@@ -1,57 +1,80 @@
 import SwiftUI
 import TaskdeckKit
 
-/// The tasks in a list, project or category, with a quick-add field on top.
+/// The tasks in a list, project or category, with a quick-add card on top.
 /// ``DayListView`` shows the views by date.
 struct TaskListView: View {
     @Environment(TaskdeckStore.self) private var store
     let view: SmartView
-    @Binding var selection: String?
     @AppStorage("showCompleted") private var showCompleted = false
     @FocusState private var quickAddFocused: Bool
-    @State private var quickAdd = ""
+    @State private var folded: Set<String> = []
 
     var body: some View {
         let sections = store.sections(for: view, showCompleted: showCompleted)
-        List(selection: $selection) {
+        PageScroll {
+            PageHeader(symbol: symbol, title: title, tint: tint, subtitle: subtitle(sections)) {
+                Button { showCompleted.toggle() } label: {
+                    Label(showCompleted ? "Hide Completed" : "Show Completed", systemImage: showCompleted ? "checkmark.circle.fill" : "checkmark.circle")
+                }
+                .buttonStyle(PillButtonStyle())
+                .help(showCompleted ? "Hide completed tasks" : "Show completed tasks")
+            }
+            .padding(.bottom, 14)
             if let template {
                 TemplateHeader(list: template)
-                    .selectionDisabled()
+                    .padding(14)
+                    .card()
+                    .padding(.bottom, 12)
             }
-            QuickAddField(store: store, text: $quickAdd, focused: $quickAddFocused, prompt: template == nil ? "Add a task… (tomorrow at 3pm, every mon, !2, #tag)" : "Add a step… (at 9am, !2, #tag)", list: targetList) { text, listID in
-                Task { await store.quickAdd(text, listID: listID) }
-            }
+            QuickAddCard(prompt: template == nil ? "Add a task… (tomorrow at 3pm, every mon, !2, #tag)" : "Add a step… (at 9am, !2, #tag)", list: targetList, focused: $quickAddFocused)
+                .padding(.bottom, 6)
             ForEach(sections) { section in
-                Section {
+                if !section.title.isEmpty {
+                    SectionHeader(
+                        title: section.title,
+                        detail: "\(section.tasks.count)",
+                        tint: section.id == "overdue" ? Theme.alert : .primary,
+                        isFolded: Binding(get: { folded.contains(section.id) }, set: { if $0 { folded.insert(section.id) } else { folded.remove(section.id) } })
+                    )
+                }
+                if !folded.contains(section.id) {
                     ForEach(section.tasks) { task in
                         TaskListRow(task: task, showList: !isListView)
                     }
-                } header: {
-                    if !section.title.isEmpty {
-                        Text(section.title).foregroundStyle(section.id == "overdue" ? .red : .secondary)
-                    }
                 }
             }
-        }
-        .overlay {
-            if sections.isEmpty && template == nil { ContentUnavailableView("No open tasks", systemImage: "checkmark.circle") }
+            if sections.isEmpty && template == nil {
+                ContentUnavailableView("All clear", systemImage: "checkmark.circle", description: Text("No open tasks here."))
+                    .padding(.top, 60)
+            }
         }
         .navigationTitle(title)
-        #if os(macOS)
-        .navigationSplitViewColumnWidth(min: 300, ideal: 380)
-        .taskKeys(selection: selection)
-        #endif
-        .toolbar {
-            ToolbarItem {
-                Toggle(isOn: $showCompleted) {
-                    Label("Show Completed", systemImage: showCompleted ? "checkmark.circle.fill" : "checkmark.circle")
-                }
-                .help("Show completed tasks")
-            }
-        }
+        .hidesWindowTitle()
         .refreshable { await store.sync() }
         .syncStatusToolbar()
         .focusedSceneValue(\.newTaskAction) { quickAddFocused = true }
+    }
+
+    private func subtitle(_ sections: [TaskSection]) -> String? {
+        let open = sections.reduce(0) { $0 + $1.tasks.count { !$0.isDone } }
+        return open == 0 ? nil : open == 1 ? "1 open task" : "\(open) open tasks"
+    }
+
+    private var symbol: String {
+        switch view {
+        case .list(let id): store.list(id)?.isTemplate == true ? (store.list(id)?.recurrence == nil ? "doc.on.doc" : "repeat") : "tray"
+        default: view.symbol
+        }
+    }
+
+    private var tint: Color {
+        switch view {
+        case .project(let id): store.project(id)?.color.color ?? .accentColor
+        case .category(let id): store.category(id)?.color.color ?? .accentColor
+        case .list(let id): store.list(id)?.isTemplate == true ? .purple : .accentColor
+        default: .accentColor
+        }
     }
 
     private var isListView: Bool {

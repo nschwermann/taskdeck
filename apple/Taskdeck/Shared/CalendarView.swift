@@ -14,7 +14,6 @@ import TaskdeckKit
 struct CalendarView: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
-    @Binding var selection: String?
     #if os(macOS)
     @AppStorage("calendar.mode") private var mode = CalendarMode.week
     @AppStorage("calendar.tray") private var showsTray = true
@@ -42,11 +41,15 @@ struct CalendarView: View {
             #if os(macOS)
             if showsTray {
                 PlanningTray()
-                    .frame(width: 240)
-                Divider()
+                    .frame(width: 270)
+                    .background(Theme.sidebar)
+                Rectangle().fill(Theme.hairline).frame(width: 1)
             }
             #endif
             VStack(spacing: 0) {
+                #if os(macOS)
+                topBar
+                #endif
                 if let problem = agenda.error ?? agenda.agenda?.calendarError {
                     Label(problem, systemImage: "calendar.badge.exclamationmark")
                         .font(.caption)
@@ -55,13 +58,14 @@ struct CalendarView: View {
                 }
                 header(days)
                 allDay(timelines)
-                Divider()
+                Rectangle().fill(Theme.hairline).frame(height: 1)
                 grid(timelines)
             }
+            .background(Theme.canvas)
         }
         .navigationTitle(title)
         #if os(macOS)
-        .navigationSplitViewColumnWidth(min: 520, ideal: 900)
+        .hidesWindowTitle()
         #else
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $planning) {
@@ -106,24 +110,70 @@ struct CalendarView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        #if os(iOS)
         ToolbarItemGroup {
-            #if os(macOS)
-            Button { showsTray.toggle() } label: { Label("Tasks to Plan", systemImage: "sidebar.squares.left") }
-                .help(showsTray ? "Hide the tasks to plan" : "Show tasks to drag onto the calendar")
+            Button { planning = true } label: { Label("Plan", systemImage: "text.badge.plus") }
+            Button { step(-1) } label: { Label("Previous", systemImage: "chevron.left") }
+            Button("Today") { anchor = DueDate(.now) }
+            Button { step(1) } label: { Label("Next", systemImage: "chevron.right") }
+        }
+        #else
+        ToolbarItem { EmptyView() }
+        #endif
+    }
+
+    #if os(macOS)
+    @State private var planningDay: PlanRequest?
+
+    /// The month, the controls to move around, and the planner.
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button { showsTray.toggle() } label: {
+                Image(systemName: "sidebar.left")
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(showsTray ? "Hide the tasks to plan" : "Show tasks to drag onto the calendar")
+            Text(anchor.startOfDay().formatted(.dateTime.month(.wide)))
+                .font(.system(size: 22, weight: .bold))
+            + Text(" " + anchor.startOfDay().formatted(.dateTime.year()))
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(.tint)
+            Spacer(minLength: 10)
             Picker("View", selection: $mode) {
                 Text("Day").tag(CalendarMode.day)
                 Text("Week").tag(CalendarMode.week)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .fixedSize()
-            #else
-            Button { planning = true } label: { Label("Plan", systemImage: "text.badge.plus") }
-            #endif
-            Button { step(-1) } label: { Label("Previous", systemImage: "chevron.left") }
-            Button("Today") { anchor = DueDate(.now) }
-            Button { step(1) } label: { Label("Next", systemImage: "chevron.right") }
+            HStack(spacing: 0) {
+                Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 22) }
+                    .help(mode == .week ? "Previous week" : "Previous day")
+                Rectangle().fill(Theme.stroke).frame(width: 1, height: 14)
+                Button("Today") { anchor = DueDate(.now) }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .padding(.horizontal, 10)
+                Rectangle().fill(Theme.stroke).frame(width: 1, height: 14)
+                Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 22) }
+                    .help(mode == .week ? "Next week" : "Next day")
+            }
+            .buttonStyle(.borderless)
+            .padding(.vertical, 3)
+            .card(cornerRadius: 8, fill: .clear)
+            Button { planningDay = PlanRequest(day: mode == .day ? anchor : max(anchor, DueDate(.now))) } label: {
+                Label("Planner", systemImage: "sparkles")
+            }
+            .buttonStyle(PillButtonStyle(prominent: true))
+            .help("Let AI lay out the day around your meetings")
         }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .sheet(item: $planningDay) { PlannerView(day: $0.day) }
     }
+    #endif
 
     private func step(_ direction: Int) {
         anchor = anchor.adding(days: direction * (mode == .week ? 7 : 1))
@@ -140,15 +190,16 @@ struct CalendarView: View {
                     anchor = day
                     mode = .day
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(day.startOfDay().formatted(.dateTime.weekday(mode == .day ? .wide : .abbreviated))).foregroundStyle(.secondary)
+                    VStack(spacing: 2) {
+                        Text(day.startOfDay().formatted(.dateTime.weekday(mode == .day ? .wide : .abbreviated)).uppercased())
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(day == today ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         Text(String(day.day))
-                            .fontWeight(day == today ? .bold : .regular)
-                            .foregroundStyle(day == today ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                            .padding(.horizontal, 5)
-                            .background { if day == today { Capsule().fill(.tint) } }
+                            .font(.system(size: 17, weight: day == today ? .bold : .medium).monospacedDigit())
+                            .foregroundStyle(day == today ? AnyShapeStyle(.white) : day < today ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                            .frame(minWidth: 28, minHeight: 28)
+                            .background { if day == today { Circle().fill(.tint) } }
                     }
-                    .font(.callout)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
@@ -163,14 +214,14 @@ struct CalendarView: View {
     /// All-day events and the tasks due each day that have no time yet.
     private func allDay(_ timelines: [DayTimeline]) -> some View {
         HStack(alignment: .top, spacing: 0) {
-            Text("all-day")
-                .font(.caption2)
+            Text("ALL-DAY")
+                .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: Self.gutter, alignment: .trailing)
                 .padding(.trailing, 4)
                 .padding(.top, 4)
             ForEach(timelines, id: \.day) { timeline in
-                AllDayCell(timeline: timeline, selection: $selection, compact: mode == .week)
+                AllDayCell(timeline: timeline, compact: mode == .week)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .dropDestination(for: String.self) { items, _ in
                         dropOnDay(items, timeline.day)
@@ -191,11 +242,11 @@ struct CalendarView: View {
                     ForEach(timelines, id: \.day) { timeline in
                         DayColumn(
                             timeline: timeline, hourHeight: Self.hourHeight, columnWidth: columnWidth,
-                            dragsAcrossDays: mode == .week, drag: $drag, selection: $selection,
+                            dragsAcrossDays: mode == .week, drag: $drag,
                             finish: finish, drop: { items, minute in drop(items, on: timeline.day, at: minute) }
                         )
                         .frame(maxWidth: .infinity)
-                        .overlay(alignment: .leading) { Divider() }
+                        .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1) }
                     }
                 }
                 .frame(height: 24 * Self.hourHeight)
@@ -347,7 +398,6 @@ private struct DayColumn: View {
     let columnWidth: CGFloat
     let dragsAcrossDays: Bool
     @Binding var drag: GridDrag?
-    @Binding var selection: String?
     let finish: (GridDrag, PlacedItem, DueDate) -> Void
     let drop: ([String], Int) -> Bool
     @State private var dropTarget: CGFloat?
@@ -392,19 +442,20 @@ private struct DayColumn: View {
                     .gesture(sweep)
                     #endif
                 if let sweeping {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.accentColor.opacity(0.25))
-                        .strokeBorder(Color.accentColor, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.22))
+                        .strokeBorder(Color.accentColor.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         .overlay(alignment: .topLeading) {
-                            Text(span(sweeping)).font(.caption).padding(4)
+                            Text(span(sweeping)).font(.caption.weight(.semibold)).foregroundStyle(.tint).padding(6)
                         }
                         .frame(width: geometry.size.width - 4, height: CGFloat(sweeping.count) * perMinute)
                         .offset(x: 2, y: CGFloat(sweeping.lowerBound) * perMinute)
                         .allowsHitTesting(false)
                 }
                 if let dropTarget {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.accentColor.opacity(0.2))
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.18))
+                        .strokeBorder(Color.accentColor.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         .frame(width: geometry.size.width - 4, height: hourHeight)
                         .offset(x: 2, y: dropTarget)
                         .allowsHitTesting(false)
@@ -431,10 +482,7 @@ private struct DayColumn: View {
             for hour in 0..<24 {
                 let y = CGFloat(hour) * hourHeight
                 context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
-                               with: .color(.secondary.opacity(0.25)), lineWidth: 0.5)
-                let half = y + hourHeight / 2
-                context.stroke(Path { $0.move(to: CGPoint(x: 0, y: half)); $0.addLine(to: CGPoint(x: size.width, y: half)) },
-                               with: .color(.secondary.opacity(0.12)), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+                               with: .color(.primary.opacity(0.07)), lineWidth: 1)
             }
         }
     }
@@ -455,7 +503,7 @@ private struct DayColumn: View {
                 height = max(CGFloat(placed.minutes.count + minutes), 15) * perMinute - 1
             }
         }
-        return TimelineBox(placed: placed, isDragging: active != nil, preview: active.map { preview($0, placed) }, selection: $selection)
+        return TimelineBox(placed: placed, isDragging: active != nil, preview: active.map { preview($0, placed) })
             .frame(width: max(slot - 2, 10), height: height)
             .overlay(alignment: .bottom) {
                 if case .block = placed.item { resizeHandle(placed) }
@@ -561,7 +609,7 @@ private struct GridDropDelegate: DropDelegate {
     }
 }
 
-/// A red line at the time now.
+/// A coral line at the time now.
 private struct NowLine: View {
     let perMinute: CGFloat
 
@@ -569,10 +617,11 @@ private struct NowLine: View {
         TimelineView(.everyMinute) { context in
             let minute = DueTime(context.date).minuteOfDay
             HStack(spacing: 0) {
-                Circle().fill(.red).frame(width: 7, height: 7)
-                Rectangle().fill(.red).frame(height: 1.5)
+                Circle().fill(Theme.alert).frame(width: 9, height: 9)
+                Rectangle().fill(Theme.alert).frame(height: 2)
             }
-            .offset(x: -3, y: CGFloat(minute) * perMinute - 3.5)
+            .shadow(color: Theme.alert.opacity(0.4), radius: 3)
+            .offset(x: -4.5, y: CGFloat(minute) * perMinute - 4.5)
             .allowsHitTesting(false)
         }
     }

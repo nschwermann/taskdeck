@@ -1,42 +1,47 @@
 import SwiftUI
 import TaskdeckKit
 
-/// A task in a list: its row, selectable and draggable, with a context menu
-/// and swipes (two fingers on a Mac's trackpad).
+/// A task in a list: its row with a hairline under it. Clicking opens it;
+/// it drags onto days, lists and the calendar, and swipes (two fingers on a
+/// Mac's trackpad) to finish, snooze, reschedule or delete it.
 struct TaskListRow: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
+    @Environment(Inspector.self) private var inspector
     let task: TaskItem
     let showList: Bool
     @State private var rescheduling = false
 
     var body: some View {
-        TaskRow(task: task, showList: showList)
-            .tag(task.id)
-            .draggable(DragPayload.task(task.id).text) { DragPreview(title: task.title) }
-            .contextMenu { menu }
-            .swipeActions(edge: .leading) {
-                Button { toggle() } label: {
-                    Label(task.isDone ? "Reopen" : "Done", systemImage: task.isDone ? "arrow.uturn.backward" : "checkmark")
-                }
-                .tint(.green)
-                if !task.isDone {
-                    Button { snooze(days: 1) } label: { Label("Tomorrow", systemImage: "sunrise") }
-                        .tint(.orange)
-                }
-            }
-            .swipeActions(edge: .trailing) {
-                Button(role: .destructive) { Task { await store.delete(task.id) } } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                if !task.isDone {
-                    Button { rescheduling = true } label: { Label("Reschedule", systemImage: "calendar") }
-                        .tint(.purple)
-                    Button { agenda.newBlock(on: task.dueDate, for: task) } label: { Label("Time", systemImage: "calendar.badge.plus") }
-                        .tint(.blue)
-                }
-            }
-            .sheet(isPresented: $rescheduling) { RescheduleSheet(task: task) }
+        SwipeRow(leading: leading, trailing: trailing) {
+            TaskRow(task: task, showList: showList)
+                .padding(.horizontal, 4)
+                .hoverHighlight(inset: -4)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        }
+        .onTapGesture { inspector.show(task: task.id) }
+        .draggable(DragPayload.task(task.id).text) { DragPreview(title: task.title) }
+        .contextMenu { menu }
+        .sheet(isPresented: $rescheduling) { RescheduleSheet(task: task) }
+        .accessibilityAction(named: "Open") { inspector.show(task: task.id) }
+    }
+
+    private var leading: [SwipeAction] {
+        var actions = [SwipeAction(title: task.isDone ? "Reopen" : "Done", symbol: task.isDone ? "arrow.uturn.backward" : "checkmark", tint: .green) { toggle() }]
+        if !task.isDone {
+            actions.append(SwipeAction(title: "Tomorrow", symbol: "sunrise", tint: .orange) { snooze(days: 1) })
+        }
+        return actions
+    }
+
+    private var trailing: [SwipeAction] {
+        var actions: [SwipeAction] = []
+        if !task.isDone {
+            actions.append(SwipeAction(title: "Reschedule", symbol: "calendar", tint: .purple) { rescheduling = true })
+            actions.append(SwipeAction(title: "Time", symbol: "calendar.badge.plus", tint: .blue) { agenda.newBlock(on: task.dueDate, for: task) })
+        }
+        actions.append(SwipeAction(title: "Delete", symbol: "trash", tint: Theme.alert) { Task { await store.delete(task.id) } })
+        return actions
     }
 
     /// Pushes the task back by days from its due date (or today, if it's
@@ -90,27 +95,3 @@ struct TaskListRow: View {
         Task { await store.save(edited) }
     }
 }
-
-#if os(macOS)
-extension View {
-    /// Space completes the selected task, and Delete deletes it.
-    func taskKeys(selection: String?) -> some View { modifier(TaskKeys(selection: selection)) }
-}
-
-private struct TaskKeys: ViewModifier {
-    @Environment(TaskdeckStore.self) private var store
-    let selection: String?
-
-    func body(content: Content) -> some View {
-        content
-            .onKeyPress(.space) {
-                guard let id = selection, let task = store.task(id) else { return .ignored }
-                Task { await store.setDone(id, !task.isDone) }
-                return .handled
-            }
-            .onDeleteCommand {
-                if let id = selection { Task { await store.delete(id) } }
-            }
-    }
-}
-#endif

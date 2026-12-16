@@ -138,7 +138,16 @@ extension CalendarEvent {
             endDate: try serverDate(event.endDate), endTime: try event.endTime.map(serverTime), isBusy: event.busy,
             // Only ever a web page: never open another app because a server said so.
             link: event.htmlLink.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil },
-            joinURL: event.joinUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
+            joinURL: event.joinUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil },
+            location: event.location,
+            details: event.description,
+            attendees: (event.attendees ?? []).map { person in
+                CalendarEvent.Attendee(
+                    name: person.name, email: person.email,
+                    response: CalendarEvent.Attendee.Response(rawValue: person.response.rawValue) ?? .needsAction,
+                    isSelf: person.isSelf, isOrganizer: person.isOrganizer
+                )
+            }
         )
     }
 }

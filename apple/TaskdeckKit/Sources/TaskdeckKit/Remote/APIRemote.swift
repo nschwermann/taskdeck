@@ -5,9 +5,14 @@ import TaskdeckAPI
 /// ``TaskdeckRemote`` over HTTP, through the client generated from the OpenAPI spec.
 public struct APIRemote: TaskdeckRemote {
     let client: Client
+    /// The same, with time for a planner that thinks for a minute or more.
+    let slowClient: Client
 
     public init(serverURL: URL, token: String, session: URLSession = .shared) {
         client = .taskdeck(serverURL: serverURL, token: token, session: session)
+        let configuration = (session.configuration.copy() as? URLSessionConfiguration) ?? .default
+        configuration.timeoutIntervalForRequest = 180
+        slowClient = .taskdeck(serverURL: serverURL, token: token, session: URLSession(configuration: configuration))
     }
 
     /// Checks that the server answers and accepts the token.
@@ -235,5 +240,44 @@ extension TaskItem {
             guard let value = make(text) else { throw RemoteError.problem(status: 0, title: "Bad date from server", detail: text) }
             return value
         }
+    }
+}
+
+extension APIRemote: DayPlanningRemote {
+    public func planningAvailable() async throws -> Bool {
+        switch try await client.getPlanStatus() {
+        case .ok(let response): return try response.body.json.available
+        case .unauthorized: throw RemoteError.unauthorized
+        case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
+        }
+    }
+
+    public func planDay(_ day: DueDate, guidance: String?) async throws -> PlanProposal {
+        let guidance = guidance?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = Components.Schemas.PlanRequest(date: day.description, guidance: guidance?.isEmpty == false ? guidance : nil)
+        switch try await slowClient.planDay(body: .json(body)) {
+        case .ok(let response): return try PlanProposal(response.body.json)
+        case .unauthorized: throw RemoteError.unauthorized
+        case .badRequest(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .unprocessableContent(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .tooManyRequests(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .badGateway(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .serviceUnavailable(let r): throw try Self.problem(r.body.applicationProblemJson)
+        case .undocumented(let status, _): throw RemoteError.unexpected(status: status)
+        }
+    }
+}
+
+extension PlanProposal {
+    init(_ plan: Components.Schemas.DayPlan) throws {
+        self.init(
+            summary: plan.summary,
+            blocks: plan.blocks.compactMap { block in
+                DueTime(block.startTime).map { Block(taskID: block.taskId, title: block.title, start: $0, minutes: Int(block.minutes), reason: block.reason) }
+            },
+            deferrals: plan._defer.compactMap { move in
+                DueDate(move.toDate).map { Deferral(taskID: move.taskId, toDate: $0, reason: move.reason) }
+            }
+        )
     }
 }

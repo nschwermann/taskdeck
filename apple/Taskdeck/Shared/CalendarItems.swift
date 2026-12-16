@@ -1,39 +1,32 @@
 import SwiftUI
 import TaskdeckKit
 
-/// A meeting, time block or timed task on the calendar grid.
+/// A meeting, time block or timed task on the calendar grid: a tinted card
+/// with a bar down its left edge, the time over the title.
 struct TimelineBox: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
+    @Environment(Inspector.self) private var inspector
     let placed: PlacedItem
     let isDragging: Bool
     /// The times a drag would land on.
     let preview: String?
-    @Binding var selection: String?
-    @State private var showsEvent = false
-    #if os(iOS)
-    @State private var shownTask: ShownTask?
-    #endif
 
     var body: some View {
         content
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.leading, 10)
+            .padding(.trailing, 5)
+            .padding(.vertical, isShort ? 1 : 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isShort ? .leading : .topLeading)
             .background(background)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .opacity(isDone ? 0.55 : 1)
-            .shadow(color: .black.opacity(isDragging ? 0.25 : 0), radius: 6, y: 2)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(isDone ? 0.5 : 1)
+            .shadow(color: .black.opacity(isDragging ? 0.3 : 0), radius: 10, y: 4)
+            .scaleEffect(isDragging ? 1.02 : 1)
             .contentShape(Rectangle())
             .onTapGesture(perform: open)
             .contextMenu { menu }
             .help(help)
-            #if os(iOS)
-            .sheet(item: $shownTask) { TaskSheet(taskID: $0.id) }
-            #endif
-            .popover(isPresented: $showsEvent) {
-                if case .event(let event) = placed.item { EventDetail(event: event) }
-            }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
     }
@@ -44,7 +37,7 @@ struct TimelineBox: View {
         switch placed.item {
         case .event(let event): Color(hex: event.color) ?? .gray
         case .block: .accentColor
-        case .task: .secondary
+        case .task(let task): task.priority > 0 ? Theme.priority(task.priority) : .accentColor
         }
     }
 
@@ -53,21 +46,29 @@ struct TimelineBox: View {
         return false
     }
 
-    /// Time that's taken is filled; time still open to bookings is a dashed outline.
+    /// Time that's taken is filled; time still open to bookings is striped.
     private var isSolid: Bool {
         switch placed.item {
         case .event(let event): event.isBusy
         case .block(let block): block.isProtected
-        case .task: false
+        case .task: true
         }
     }
 
     private var background: some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 5).fill(tint.opacity(isSolid ? 0.28 : 0.12))
-            RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(tint.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: isSolid ? [] : [3, 2]))
-            Rectangle().fill(tint).frame(width: 3)
+            Theme.canvas
+            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(tint.opacity(isSolid ? 0.24 : 0.10))
+            if !isSolid {
+                Stripes().stroke(tint.opacity(0.16), lineWidth: 3)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(tint.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(tint)
+                .frame(width: 3)
+                .padding(.vertical, 4)
+                .padding(.leading, 3)
         }
     }
 
@@ -76,55 +77,82 @@ struct TimelineBox: View {
     @ViewBuilder
     private var content: some View {
         let title = placed.item.title.isEmpty ? "(No title)" : placed.item.title
-        VStack(alignment: .leading, spacing: 1) {
-            // Drops the time, then the badges, when the box is narrow.
+        if isShort {
+            // One line: the title, then the time and badges as room allows.
             ViewThatFits(in: .horizontal) {
-                titleLine(title, time: isShort, badges: true)
+                titleLine(title, time: true, badges: true)
                 titleLine(title, time: false, badges: true)
                 titleLine(title, time: false, badges: false)
             }
-            if !isShort {
-                Text(preview ?? timeLabel).foregroundStyle(.secondary).lineLimit(1)
+            .font(.system(size: 11.5, weight: .semibold))
+        } else {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(preview ?? timeLabel)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(tint)
+                        .brightness(0.12)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    badges.font(.system(size: 10))
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if case .task(let task) = placed.item {
+                        TaskCheckbox(isDone: task.isDone, priority: task.priority, size: 12) {
+                            Task { await store.setDone(task.id, !task.isDone) }
+                        }
+                    }
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .strikethrough(isDone)
+                        .lineLimit(placed.minutes.count >= 90 ? 3 : 2)
+                }
             }
         }
-        .font(.caption)
     }
 
     private func titleLine(_ title: String, time: Bool, badges: Bool) -> some View {
-        HStack(spacing: 3) {
-            if case .task = placed.item { Image(systemName: "circle").imageScale(.small) }
-            Text(title).fontWeight(.medium).strikethrough(isDone).lineLimit(1).layoutPriority(1)
-            if time { Text(preview ?? startLabel).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+        HStack(spacing: 4) {
+            if case .task(let task) = placed.item {
+                TaskCheckbox(isDone: task.isDone, priority: task.priority, size: 11) {
+                    Task { await store.setDone(task.id, !task.isDone) }
+                }
+            }
+            Text(title).strikethrough(isDone).lineLimit(1).layoutPriority(1)
+            if time { Text(preview ?? startLabel).foregroundStyle(tint).brightness(0.12).lineLimit(1).fixedSize() }
             Spacer(minLength: 0)
-            if badges { self.badges.fixedSize() }
+            if badges { self.badges.font(.system(size: 10)).fixedSize() }
         }
     }
 
-    @ViewBuilder
     private var badges: some View {
-        if case .block(let block) = placed.item {
-            if !block.clashes.isEmpty {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Clashes with a meeting")
+        HStack(spacing: 3) {
+            if case .block(let block) = placed.item {
+                if !block.clashes.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Clashes with a meeting")
+                }
+                if block.repeats { Image(systemName: "repeat").foregroundStyle(.secondary).accessibilityLabel("Repeats") }
+                if block.isProtected {
+                    Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("Protected")
+                }
             }
-            if block.repeats { Image(systemName: "repeat").foregroundStyle(.secondary).accessibilityLabel("Repeats") }
-            Image(systemName: block.isProtected ? "lock.fill" : "lock.open")
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(block.isProtected ? "Protected" : "Open for bookings")
-        }
-        if case .event(let event) = placed.item, event.joinURL != nil {
-            Image(systemName: "video.fill").foregroundStyle(.secondary).accessibilityLabel("Has a meeting link")
+            if case .event(let event) = placed.item, event.joinURL != nil {
+                Image(systemName: "video.fill").foregroundStyle(.secondary).accessibilityLabel("Has a meeting link")
+            }
         }
     }
 
     private var startLabel: String { DueTime(minuteOfDay: placed.minutes.lowerBound)?.label ?? "" }
 
     private var timeLabel: String {
-        "\(startLabel) – \(DueTime(minuteOfDay: placed.minutes.upperBound).map(\.label) ?? "midnight")"
+        guard let start = DueTime(minuteOfDay: placed.minutes.lowerBound) else { return "" }
+        guard let end = DueTime(minuteOfDay: placed.minutes.upperBound) else { return "\(start.label) – midnight" }
+        return DueTime.rangeLabel(start, end)
     }
 
     private var help: String {
         switch placed.item {
-        case .event(let event): "\(event.calendarName): meetings stay where Google Calendar has them"
+        case .event(let event): "\(event.calendarName): click for details"
         case .block(let block): block.isProtected ? "Protected: shows you as busy. Drag to move, or drag the bottom edge." : "Open: people can still book this time. Drag to move, or drag the bottom edge."
         case .task: "Due at this time. Drag to change the time."
         }
@@ -134,24 +162,19 @@ struct TimelineBox: View {
 
     private func open() {
         switch placed.item {
-        case .event: showsEvent = true
+        case .event(let event): inspector.show(event)
         case .block(let block): run { try await agenda.edit(block) }
         case .task(let task): show(task.id)
         }
     }
 
-    private func show(_ taskID: String) {
-        #if os(iOS)
-        shownTask = ShownTask(id: taskID)
-        #else
-        selection = taskID
-        #endif
-    }
+    private func show(_ taskID: String) { inspector.show(task: taskID) }
 
     @ViewBuilder
     private var menu: some View {
         switch placed.item {
         case .event(let event):
+            Button("Show Details") { inspector.show(event) }
             if let join = event.joinURL { Link("Join Meeting", destination: join) }
             if let link = event.link { Link("Open in Google Calendar", destination: link) }
         case .block(let block):
@@ -182,47 +205,27 @@ struct TimelineBox: View {
     }
 }
 
-/// A meeting's details, with a button to join it.
-struct EventDetail: View {
-    @Environment(\.openURL) private var openURL
-    let event: CalendarEvent
+/// Diagonal stripes, for time that's still open to bookings.
+struct Stripes: Shape {
+    var spacing: CGFloat = 9
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Circle().fill(Color(hex: event.color) ?? .gray).frame(width: 9, height: 9)
-                Text(event.title.isEmpty ? "(No title)" : event.title).font(.headline)
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            var x = -rect.height
+            while x < rect.width {
+                path.move(to: CGPoint(x: x, y: rect.height))
+                path.addLine(to: CGPoint(x: x + rect.height, y: 0))
+                x += spacing
             }
-            Text(when).foregroundStyle(.secondary)
-            if !event.calendarName.isEmpty { Text(event.calendarName).font(.caption).foregroundStyle(.secondary) }
-            HStack {
-                if let join = event.joinURL {
-                    Button { openURL(join) } label: { Label("Join", systemImage: "video.fill") }
-                        .buttonStyle(.borderedProminent)
-                }
-                if let link = event.link {
-                    Button("Open in Google Calendar") { openURL(link) }
-                }
-            }
-            .padding(.top, 4)
         }
-        .padding(14)
-        .frame(minWidth: 240, alignment: .leading)
-        .presentationCompactAdaptation(.popover)
-    }
-
-    private var when: String {
-        let day = event.startDate.startOfDay().formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
-        guard let start = event.startTime, let end = event.endTime else { return "\(day), all day" }
-        return "\(day), \(start.label) – \(end.label)"
     }
 }
 
 /// A day's all-day events and its tasks with no time yet, which drag onto the grid.
 struct AllDayCell: View {
     @Environment(TaskdeckStore.self) private var store
+    @Environment(Inspector.self) private var inspector
     let timeline: DayTimeline
-    @Binding var selection: String?
     /// True in the week, where a day's column is narrow.
     let compact: Bool
     @State private var showsAll = false
@@ -267,25 +270,30 @@ struct AllDayCell: View {
         switch chip {
         case .event(let event):
             Text(event.title.isEmpty ? "(No title)" : event.title)
-                .font(.caption2)
+                .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background((Color(hex: event.color) ?? .gray).opacity(0.25), in: RoundedRectangle(cornerRadius: 3))
+                .background((Color(hex: event.color) ?? .gray).opacity(0.28), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .contentShape(Rectangle())
+                .onTapGesture { inspector.show(event) }
                 .help(event.calendarName)
         case .task(let task):
-            HStack(spacing: 3) {
-                Image(systemName: "circle").imageScale(.small)
+            HStack(spacing: 4) {
+                TaskCheckbox(isDone: task.isDone, priority: task.priority, size: 11) {
+                    Task { await store.setDone(task.id, !task.isDone) }
+                }
                 Text(task.title).lineLimit(1)
             }
-            .font(.caption2)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 3))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.stroke))
             .contentShape(Rectangle())
-            .onTapGesture { selection = task.id }
+            .onTapGesture { inspector.show(task: task.id) }
             .draggable(DragPayload.task(task.id).text) { DragPreview(title: task.title) }
             .help("Due this day with no time. Drag onto the grid to set time aside.")
         }
@@ -303,44 +311,62 @@ struct PlanningTray: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Picker("Tasks", selection: Binding(get: { resolvedSource }, set: { source = $0 })) {
-                Text("Overdue").tag("overdue")
-                Text("No Date").tag("undated")
-                Divider()
-                ForEach(store.snapshot.sortedLists) { Text($0.name).tag($0.id) }
-            }
-            .labelsHidden()
-            .padding(8)
-            let tasks = self.tasks
-            if tasks.isEmpty {
-                ContentUnavailableView("Nothing to plan", systemImage: "checkmark.circle", description: Text("No open tasks here."))
-                    .frame(maxHeight: .infinity)
-            } else {
-                List(tasks) { task in
-                    row(task)
+            HStack {
+                Text("Tasks").font(.system(size: 17, weight: .bold))
+                Spacer()
+                Picker("Tasks", selection: Binding(get: { resolvedSource }, set: { source = $0 })) {
+                    Text("Overdue").tag("overdue")
+                    Text("No Date").tag("undated")
+                    Divider()
+                    ForEach(store.snapshot.sortedLists) { Text($0.name).tag($0.id) }
                 }
-                #if os(macOS)
-                .listStyle(.sidebar)
-                #endif
+                .labelsHidden()
+                .fixedSize()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+            let tasks = self.tasks
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    if tasks.isEmpty {
+                        ContentUnavailableView("Nothing to plan", systemImage: "checkmark.circle", description: Text("No open tasks here."))
+                            .padding(.top, 30)
+                    }
+                    ForEach(tasks) { row($0) }
+                    #if os(macOS)
+                    if !store.snapshot.sortedTemplates.isEmpty {
+                        HStack {
+                            Text("Templates").font(Theme.sectionTitle).foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(.top, 12)
+                        ForEach(store.snapshot.sortedTemplates) { template in
+                            HStack(spacing: 8) {
+                                Image(systemName: template.recurrence == nil ? "doc.on.doc" : "repeat")
+                                    .foregroundStyle(.purple)
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                Text(template.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(8)
+                            .card(cornerRadius: 10)
+                            .contentShape(Rectangle())
+                            .draggable(DragPayload.template(template.id).text) { DragPreview(title: template.name) }
+                            .help("Drag onto the calendar to copy its tasks there, laid out from that time")
+                        }
+                    }
+                    #endif
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
             }
             #if os(macOS)
-            if !store.snapshot.sortedTemplates.isEmpty {
-                Divider()
-                Text("Templates").font(.caption.bold()).foregroundStyle(.secondary).padding([.horizontal, .top], 8)
-                ForEach(store.snapshot.sortedTemplates) { template in
-                    Label(template.name, systemImage: template.recurrence == nil ? "doc.on.doc" : "repeat")
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .draggable(DragPayload.template(template.id).text) { DragPreview(title: template.name) }
-                        .help("Drag onto the calendar to copy its tasks there, laid out from that time")
-                }
-            }
             Text("Drag a task onto the calendar to set time aside for it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(8)
+                .padding(12)
             #endif
         }
     }
@@ -369,25 +395,46 @@ struct PlanningTray: View {
 
     @ViewBuilder
     private func row(_ task: TaskItem) -> some View {
-        let label = HStack(spacing: 6) {
-            Image(systemName: "circle").foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(task.title).lineLimit(2)
-                if let due = task.dueDate {
-                    Text(due.label() + (task.dueTime.map { " \($0.label)" } ?? ""))
-                        .font(.caption)
-                        .foregroundStyle(task.isOverdue(today: DueDate(.now)) ? .red : .secondary)
-                }
+        let today = DueDate(.now)
+        let card = HStack(alignment: .top, spacing: 9) {
+            TaskCheckbox(isDone: task.isDone, priority: task.priority, size: 16) {
+                Task { await store.setDone(task.id, !task.isDone) }
             }
-            Spacer(minLength: 0)
-            if task.priority > 0 { Text(Priority.marks(task.priority)).foregroundStyle(.orange).font(.caption.bold()) }
+            .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(task.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                HStack(spacing: 6) {
+                    if task.priority > 0 {
+                        Circle().fill(Theme.priority(task.priority)).frame(width: 6, height: 6)
+                        Text(Priority.names[task.priority])
+                    }
+                    if let minutes = task.minutes {
+                        if task.priority > 0 { Text("·") }
+                        Text(TaskDetailView.lengthLabel(minutes))
+                    }
+                    Spacer(minLength: 0)
+                    if let due = task.dueDate {
+                        HStack(spacing: 3) {
+                            Image(systemName: "calendar")
+                            Text(due.label(today: today) + (task.dueTime.map { " \($0.label)" } ?? ""))
+                        }
+                        .foregroundStyle(task.isOverdue(today: today) ? Theme.alert : .secondary)
+                    }
+                }
+                .font(Theme.meta)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(cornerRadius: 10)
         .contentShape(Rectangle())
         if let pick {
-            Button { pick(task) } label: { label }
+            Button { pick(task) } label: { card }
                 .buttonStyle(.plain)
         } else {
-            label.draggable(DragPayload.task(task.id).text) { DragPreview(title: task.title) }
+            card.draggable(DragPayload.task(task.id).text) { DragPreview(title: task.title) }
         }
     }
 }
@@ -398,31 +445,10 @@ struct DragPreview: View {
 
     var body: some View {
         Label(title, systemImage: "circle")
+            .font(.system(size: 13, weight: .medium))
             .lineLimit(1)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
-
-#if os(iOS)
-private struct ShownTask: Identifiable {
-    let id: String
-}
-
-/// A task's details over the calendar.
-private struct TaskSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let taskID: String
-    @State private var selection: String?
-
-    var body: some View {
-        NavigationStack {
-            TaskDetailView(taskID: taskID, selection: $selection)
-                .toolbar { Button("Done") { dismiss() } }
-        }
-        .onChange(of: selection) { if selection == nil { dismiss() } }
-        .onAppear { selection = taskID }
-    }
-}
-#endif

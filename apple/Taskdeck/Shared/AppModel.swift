@@ -12,6 +12,8 @@ final class AppModel {
     private(set) var store: TaskdeckStore?
     /// Time blocks and calendar events, once signed in.
     private(set) var agenda: AgendaStore?
+    /// The server's day planner, when signed in.
+    private(set) var planner: (any DayPlanningRemote)?
     /// The server's Google Calendar connection, once signed in.
     private(set) var calendar: CalendarSettings?
     /// The server the app is signed in to.
@@ -66,6 +68,7 @@ final class AppModel {
         store = nil
         calendar = nil
         agenda = nil
+        planner = nil
         serverURL = nil
     }
 
@@ -107,6 +110,7 @@ final class AppModel {
         let remote = APIRemote(serverURL: credentials.serverURL, token: credentials.token)
         calendar = CalendarSettings(remote: remote)
         agenda = AgendaStore(remote: remote)
+        planner = remote
         store = TaskdeckStore(
             remote: remote,
             persistence: persistence,

@@ -1,13 +1,14 @@
 import SwiftUI
 import TaskdeckKit
 
-/// Sidebar, task list and task detail. On iPhone the columns stack.
+/// The sidebar and the page picked in it. A task or meeting opens in a modal
+/// over both. On iPhone the columns stack.
 struct MainView: View {
     @Environment(TaskdeckStore.self) private var store
     @Environment(AgendaStore.self) private var agenda
     @Environment(AppModel.self) private var model
     @State private var view: SmartView? = .today
-    @State private var selectedTask: String?
+    @State private var inspector = Inspector()
     #if os(iOS)
     @State private var dictation: Dictation?
     #endif
@@ -15,26 +16,25 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView(selection: $view)
-        } content: {
-            if view == .calendar {
-                CalendarView(selection: $selectedTask)
-            } else if let view, view.isByDate {
-                DayListView(view: view, selection: $selectedTask)
-                    .id(view)
-            } else if let view {
-                TaskListView(view: view, selection: $selectedTask)
-            } else {
-                ContentUnavailableView("Pick a view", systemImage: "sidebar.left")
-            }
         } detail: {
-            if let id = selectedTask, store.task(id) != nil {
-                TaskDetailView(taskID: id, selection: $selectedTask)
-                    .id(id)
-            } else {
-                ContentUnavailableView("No task selected", systemImage: "checklist")
+            Group {
+                if view == .calendar {
+                    CalendarView()
+                } else if let view, view.isByDate {
+                    DayListView(view: view)
+                        .id(view)
+                } else if let view {
+                    TaskListView(view: view)
+                        .id(view)
+                } else {
+                    ContentUnavailableView("Pick a view", systemImage: "sidebar.left")
+                }
             }
+            .background(Theme.canvas)
         }
-        .onChange(of: view) { selectedTask = nil }
+        .itemModal(inspector)
+        .environment(inspector)
+        .onChange(of: view) { inspector.close() }
         .task(id: AgendaTrigger(store: store, calendar: model.calendar)) {
             // Let a burst of changes settle before fetching once.
             try? await Task.sleep(for: .milliseconds(300))

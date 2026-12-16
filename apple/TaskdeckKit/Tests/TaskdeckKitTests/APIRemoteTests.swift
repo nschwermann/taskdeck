@@ -122,6 +122,17 @@ struct APIRemoteTests {
         }
     }
 
+    /// The test server has no Claude key, so planning is off and says so.
+    @Test func planningIsOffWithoutAKey() async throws {
+        #expect(try await remote.planningAvailable() == false)
+        await #expect {
+            _ = try await remote.planDay(DueDate(.now), guidance: "light day")
+        } throws: { error in
+            if case RemoteError.problem(let status, _, _) = error { return status == 503 }
+            return false
+        }
+    }
+
     @Test func rejectsABadToken() async {
         let env = ProcessInfo.processInfo.environment
         let bad = APIRemote(serverURL: URL(string: env["TASKDECK_TEST_URL"]!)!, token: "nope")

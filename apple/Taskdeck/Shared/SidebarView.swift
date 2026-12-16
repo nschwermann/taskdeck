@@ -3,6 +3,7 @@ import TaskdeckKit
 
 struct SidebarView: View {
     @Environment(TaskdeckStore.self) private var store
+    @FocusedValue(\.newTaskAction) private var newTask
     @Binding var selection: SmartView?
     @State private var addingList = false
     @State private var newListName = ""
@@ -14,6 +15,21 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: $selection) {
+            #if os(macOS)
+            Button {
+                if let newTask { newTask() } else { selection = .today }
+            } label: {
+                Label {
+                    Text("Add task").font(.system(size: 13.5, weight: .semibold))
+                } icon: {
+                    Image(systemName: "plus.circle.fill").font(.system(size: 16))
+                }
+                .foregroundStyle(.tint)
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 4)
+            .help("Add a task (⌘N)")
+            #endif
             Section {
                 ForEach([SmartView.today, .tomorrow, .week], id: \.self) { view in
                     row(view, title: view.title, count: count(view))
@@ -90,7 +106,9 @@ struct SidebarView: View {
         }
         .navigationTitle("Taskdeck")
         #if os(macOS)
-        .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+        .scrollContentBackground(.hidden)
+        .background(Theme.sidebar)
+        .navigationSplitViewColumnWidth(min: 200, ideal: 230)
         .safeAreaInset(edge: .bottom) {
             SyncStatusView()
                 .frame(maxWidth: .infinity, alignment: .leading)

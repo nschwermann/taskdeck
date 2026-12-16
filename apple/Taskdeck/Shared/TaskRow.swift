@@ -1,39 +1,44 @@
 import SwiftUI
 import TaskdeckKit
 
-/// One task: a checkbox, the title, and a line of details.
+/// One task: a round checkbox tinted by priority, the title, and a line of
+/// details, with where it lives on the right.
 struct TaskRow: View {
     @Environment(TaskdeckStore.self) private var store
     let task: TaskItem
     var showList = false
+    /// Smaller type, for the menu bar.
+    var compact = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button {
+        HStack(alignment: .top, spacing: 10) {
+            TaskCheckbox(isDone: task.isDone, priority: task.priority, size: compact ? 15 : 18) {
                 Task { await store.setDone(task.id, !task.isDone) }
-            } label: {
-                Image(systemName: task.isDone ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(task.isDone ? AnyShapeStyle(.tint) : AnyShapeStyle(priorityColor))
-                    .imageScale(.large)
-                    .contentTransition(.symbolEffect(.replace))
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(task.isDone ? "Mark as open" : "Mark as done")
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    if task.priority > 0 {
-                        Text(Priority.marks(task.priority)).foregroundStyle(priorityColor).fontWeight(.bold)
-                    }
-                    Text(task.title)
-                        .strikethrough(task.isDone)
-                        .foregroundStyle(task.isDone ? .secondary : .primary)
-                }
+            .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(task.title)
+                    .font(compact ? .callout : Theme.rowTitle)
+                    .strikethrough(task.isDone)
+                    .foregroundStyle(task.isDone ? .secondary : .primary)
+                    .lineLimit(compact ? 1 : 3)
                 details
             }
+            Spacer(minLength: 8)
+            if showList, !compact, let list = store.list(task.listID) {
+                HStack(spacing: 4) {
+                    Text(list.name)
+                    Image(systemName: list.isTemplate ? "doc.on.doc" : "tray")
+                }
+                .font(Theme.meta)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
+                .lineLimit(1)
+            }
         }
-        .padding(.leading, task.parentID == nil ? 0 : 24)
-        .padding(.vertical, 2)
+        .padding(.leading, task.parentID == nil ? 0 : 28)
+        .padding(.vertical, compact ? 4 : 9)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -41,45 +46,50 @@ struct TaskRow: View {
         let today = DueDate(.now)
         let project = store.project(task.projectID)
         let hasNotes = !task.notes.isEmpty
-        if task.dueDate != nil || task.remindAt != nil || project != nil || !task.tags.isEmpty || hasNotes || showList {
+        let subtasks = task.parentID == nil ? store.snapshot.subtasks(of: task.id, includeDone: true) : []
+        if task.dueDate != nil || task.remindAt != nil || project != nil || !task.tags.isEmpty || hasNotes || task.minutes != nil || !subtasks.isEmpty {
             HStack(spacing: 10) {
                 if let due = task.dueDate {
-                    Label {
+                    HStack(spacing: 3) {
+                        Image(systemName: "calendar")
                         Text(due.label(today: today) + (task.dueTime.map { " " + $0.label } ?? ""))
-                    } icon: {
-                        Image(systemName: task.recurrence == nil ? "calendar" : "repeat")
-                            .accessibilityLabel(task.recurrence.map { "Repeats \($0)" } ?? "Due")
+                        if task.recurrence != nil {
+                            Image(systemName: "repeat").accessibilityLabel("Repeats \(task.recurrence ?? "")")
+                        }
                     }
-                    .foregroundStyle(task.isOverdue(today: today) ? .red : .secondary)
+                    .foregroundStyle(task.isOverdue(today: today) ? Theme.alert : due == today ? Color.green : .secondary)
+                }
+                if let minutes = task.minutes {
+                    HStack(spacing: 3) {
+                        Image(systemName: "timer")
+                        Text(TaskDetailView.lengthLabel(minutes))
+                    }
+                }
+                if !subtasks.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "checklist")
+                        Text("\(subtasks.count { $0.isDone })/\(subtasks.count)")
+                    }
                 }
                 if task.remindAt != nil {
-                    Image(systemName: "bell").foregroundStyle(.secondary).accessibilityLabel("Has a reminder")
-                }
-                if let project {
-                    Label(project.name, systemImage: "folder").foregroundStyle(project.color.color)
-                }
-                if showList, let list = store.list(task.listID) {
-                    Label(list.name, systemImage: "list.bullet").foregroundStyle(.secondary)
-                }
-                if !task.tags.isEmpty {
-                    Text(task.tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(.secondary)
+                    Image(systemName: "bell").accessibilityLabel("Has a reminder")
                 }
                 if hasNotes {
-                    Image(systemName: "note.text").foregroundStyle(.tertiary).accessibilityLabel("Has notes")
+                    Image(systemName: "text.alignleft").accessibilityLabel("Has notes")
+                }
+                if let project {
+                    HStack(spacing: 4) {
+                        Circle().fill(project.color.color).frame(width: 7, height: 7)
+                        Text(project.name)
+                    }
+                }
+                ForEach(task.tags, id: \.self) { tag in
+                    Text("#" + tag).foregroundStyle(.tint)
                 }
             }
-            .font(.caption)
-            .labelStyle(CompactLabelStyle())
+            .font(Theme.meta)
+            .foregroundStyle(.secondary)
             .lineLimit(1)
-        }
-    }
-
-    private var priorityColor: Color {
-        switch task.priority {
-        case 3: .red
-        case 2: .orange
-        case 1: .blue
-        default: .secondary
         }
     }
 }

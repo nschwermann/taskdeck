@@ -23,12 +23,47 @@ public struct CalendarEvent: Identifiable, Hashable, Sendable {
     public var link: URL?
     /// The video call to join it by, when it has one.
     public var joinURL: URL?
+    /// Where it is: a place, or sometimes a link.
+    public var location: String?
+    /// The event's description, as plain text.
+    public var details: String?
+    /// Who's invited, the organiser first.
+    public var attendees: [Attendee]
+
+    /// Someone invited to an event.
+    public struct Attendee: Hashable, Sendable, Identifiable {
+        public enum Response: String, Sendable {
+            case accepted, declined, tentative, needsAction
+        }
+
+        public var id: String { email ?? name ?? "" }
+        public var name: String?
+        public var email: String?
+        public var response: Response
+        public var isSelf: Bool
+        public var isOrganizer: Bool
+
+        public init(name: String?, email: String?, response: Response, isSelf: Bool = false, isOrganizer: Bool = false) {
+            self.name = name
+            self.email = email
+            self.response = response
+            self.isSelf = isSelf
+            self.isOrganizer = isOrganizer
+        }
+
+        /// Their name, else their address.
+        public var displayName: String { name ?? email ?? "Someone" }
+    }
 
     public init(
         eventID: String, calendarID: String = "me", calendarName: String = "", color: String? = nil, title: String,
         startDate: DueDate, startTime: DueTime? = nil, endDate: DueDate? = nil, endTime: DueTime? = nil,
-        isBusy: Bool = true, link: URL? = nil, joinURL: URL? = nil
+        isBusy: Bool = true, link: URL? = nil, joinURL: URL? = nil,
+        location: String? = nil, details: String? = nil, attendees: [Attendee] = []
     ) {
+        self.location = location
+        self.details = details
+        self.attendees = attendees
         self.eventID = eventID
         self.calendarID = calendarID
         self.calendarName = calendarName

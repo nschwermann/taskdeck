@@ -15,21 +15,30 @@ struct WeekStrip: View {
 
     var body: some View {
         let week = week(page)
-        VStack(spacing: 6) {
+        VStack(spacing: 10) {
             HStack {
-                Text(week[0].startOfDay().formatted(.dateTime.month(.wide).year())).font(.subheadline.weight(.semibold))
+                Text(week[0].startOfDay().formatted(.dateTime.month(.wide).year()))
+                    .font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button { page -= 1 } label: { Label("Previous Week", systemImage: "chevron.left") }
-                    .disabled(page == 0)
-                Button("Today") {
-                    page = 0
-                    pick(today)
+                HStack(spacing: 0) {
+                    Button { page -= 1 } label: { Label("Previous Week", systemImage: "chevron.left").frame(width: 26, height: 22) }
+                        .disabled(page == 0)
+                    Rectangle().fill(Theme.stroke).frame(width: 1, height: 14)
+                    Button("Today") {
+                        page = 0
+                        pick(today)
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .padding(.horizontal, 10)
+                    Rectangle().fill(Theme.stroke).frame(width: 1, height: 14)
+                    Button { page += 1 } label: { Label("Next Week", systemImage: "chevron.right").frame(width: 26, height: 22) }
+                        .disabled(self.week(page + 1)[0] > lastDay)
                 }
-                Button { page += 1 } label: { Label("Next Week", systemImage: "chevron.right") }
-                    .disabled(self.week(page + 1)[0] > lastDay)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .padding(.vertical, 3)
+                .card(cornerRadius: 8, fill: .clear)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
             HStack(spacing: 0) {
                 ForEach(week, id: \.self) { day in
                     Button { pick(day) } label: { cell(day) }
@@ -38,29 +47,31 @@ struct WeekStrip: View {
                         .frame(maxWidth: .infinity)
                 }
             }
+            Rectangle().fill(Theme.hairline).frame(height: 1)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
     }
 
     private func cell(_ day: DueDate) -> some View {
         let isPicked = day == (picked ?? today)
-        return VStack(spacing: 3) {
-            Text(day.startOfDay().formatted(.dateTime.weekday(.narrow))).font(.caption2).foregroundStyle(.secondary)
-            Text(String(day.day))
-                .font(.callout.weight(day == today ? .bold : .regular))
-                .monospacedDigit()
-                .foregroundStyle(isPicked ? AnyShapeStyle(.white) : day == today ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                .frame(width: 28, height: 28)
-                .background { if isPicked { Circle().fill(.tint) } }
-            Circle()
-                .fill(.secondary)
-                .frame(width: 4, height: 4)
-                .opacity(marked.contains(day) ? 1 : 0)
+        let isToday = day == today
+        return VStack(spacing: 5) {
+            HStack(spacing: 5) {
+                Text(day.startOfDay().formatted(.dateTime.weekday(.abbreviated)))
+                Text(String(day.day))
+                    .monospacedDigit()
+                    .padding(.horizontal, isToday ? 5 : 0)
+                    .padding(.vertical, isToday ? 1 : 0)
+                    .foregroundStyle(isToday ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .background { if isToday { RoundedRectangle(cornerRadius: 5).fill(.tint) } }
+            }
+            .font(.system(size: 13, weight: isPicked || isToday ? .semibold : .regular))
+            Capsule()
+                .fill(isPicked ? AnyShapeStyle(.tint) : marked.contains(day) ? AnyShapeStyle(Color.secondary.opacity(0.35)) : AnyShapeStyle(.clear))
+                .frame(width: isPicked ? 28 : 4, height: isPicked ? 2.5 : 4)
         }
-        .opacity(day < today || day > lastDay ? 0.35 : 1)
+        .opacity(day < today || day > lastDay ? 0.4 : 1)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(day.startOfDay().formatted(.dateTime.weekday(.wide).month(.wide).day()))
