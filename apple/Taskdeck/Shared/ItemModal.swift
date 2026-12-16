@@ -293,6 +293,9 @@ struct EventDetailView: View {
         if host.hasSuffix("zoom.us") { return "Zoom" }
         if host.hasSuffix("teams.microsoft.com") || host.hasSuffix("teams.live.com") { return "Teams" }
         if host.hasSuffix("webex.com") { return "Webex" }
+        let names = ["whereby.com": "Whereby", "around.co": "Around", "meet.comeet.co": "Comeet", "meet.jit.si": "Jitsi", "app.chime.aws": "Chime", "bluejeans.com": "BlueJeans", "join.skype.com": "Skype"]
+        if let name = names[host] { return name }
+        if host.hasSuffix("goto.com") || host.hasSuffix("gotomeeting.com") { return "GoTo" }
         return "Call"
     }
 

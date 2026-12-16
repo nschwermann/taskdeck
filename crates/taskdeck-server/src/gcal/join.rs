@@ -30,6 +30,14 @@ const MEETING_HOSTS: &[&str] = &[
     "teams.live.com",
     "whereby.com",
     "around.co",
+    "meet.comeet.co",
+    "meet.jit.si",
+    "meet.goto.com",
+    "app.gotomeeting.com",
+    "global.gotomeeting.com",
+    "app.chime.aws",
+    "bluejeans.com",
+    "join.skype.com",
 ];
 
 /// Domains whose subdomains host calls (`us02web.zoom.us`, `acme.webex.com`).
@@ -227,6 +235,18 @@ mod tests {
     }
 
     #[test]
+    fn a_recruiting_tools_link_in_the_description_counts() {
+        let e = Event {
+            description: Some("\nJoin meeting online:\nhttps://meet.comeet.co/route?token=abc123\n".into()),
+            ..event()
+        };
+        assert_eq!(
+            join_url(&e).as_deref(),
+            Some("https://meet.comeet.co/route?token=abc123")
+        );
+    }
+
+    #[test]
     fn the_listed_hosts_and_subdomains_match() {
         for host in [
             "zoom.us",
@@ -237,6 +257,12 @@ mod tests {
             "acme.webex.com",
             "whereby.com",
             "around.co",
+            "meet.comeet.co",
+            "meet.jit.si",
+            "meet.goto.com",
+            "app.chime.aws",
+            "bluejeans.com",
+            "join.skype.com",
         ] {
             assert!(is_meeting_host(host), "{host}");
         }
@@ -247,6 +273,9 @@ mod tests {
             "xzoom.us",
             ".zoom.us",
             "around.com",
+            "comeet.co",
+            "evil.meet.comeet.co",
+            "chime.aws",
         ] {
             assert!(!is_meeting_host(host), "{host}");
         }
